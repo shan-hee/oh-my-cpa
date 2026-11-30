@@ -3727,6 +3727,12 @@
               "$ref": "#/definitions/api.ErrorResponseDTO"
             }
           },
+          "409": {
+            "description": "Conflict",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
           "413": {
             "description": "Request Entity Too Large",
             "schema": {
@@ -4835,6 +4841,12 @@
             "description": "Filter by client API key or hmac fingerprint",
             "name": "api_key",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -4843,6 +4855,9 @@
             "schema": {
               "$ref": "#/definitions/api.dashboardResponse"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -4915,6 +4930,12 @@
             "description": "Grouping mode",
             "name": "group_by",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -4923,6 +4944,9 @@
             "schema": {
               "$ref": "#/definitions/api.dashboardModelsResponse"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -4984,6 +5008,12 @@
             "description": "Whether custom window tracks current time",
             "name": "open_end",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -4992,6 +5022,9 @@
             "schema": {
               "$ref": "#/definitions/api.dashboardProvidersResponse"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -5059,6 +5092,12 @@
             "description": "Filter by client API key or hmac fingerprint",
             "name": "api_key",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -5067,6 +5106,9 @@
             "schema": {
               "$ref": "#/definitions/api.dashboardTailResponse"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -5110,6 +5152,12 @@
             "description": "IANA timezone override (defaults to OMC configured timezone)",
             "name": "tz",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -5118,6 +5166,9 @@
             "schema": {
               "$ref": "#/definitions/api.dashboardTokenHeatmapResponse"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -5438,6 +5489,12 @@
             "description": "Credential auth_index filters",
             "name": "auth_index",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -5446,6 +5503,9 @@
             "schema": {
               "$ref": "#/definitions/api.insightsClientsResponse"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -5517,6 +5577,12 @@
             "description": "Client program filters; the window then starts no earlier than request-record retention",
             "name": "client_agent",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -5525,6 +5591,9 @@
             "schema": {
               "$ref": "#/definitions/api.insightsCubeResponse"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -5640,6 +5709,12 @@
             "description": "Client program filters; the window then starts no earlier than request-record retention",
             "name": "client_agent",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -5648,6 +5723,9 @@
             "schema": {
               "$ref": "#/definitions/api.insightsRhythmResponse"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -7907,7 +7985,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Return normalized quota windows, active cooldowns, capacity forecasts, and overview summary across credentials.",
+        "description": "Return normalized quota windows, active cooldowns, capacity forecasts, and overview summary across credentials. Reconciles stale local credential-scoped cooldown evidence up to the pre-read watermark when CPA affirmatively reports a credential available, without issuing a credential-wide CPA cooldown reset.",
         "produces": [
           "application/json"
         ],
@@ -8620,7 +8698,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Return normalized quota windows, snapshot history, model quotas, and last refresh attempt for one credential.",
+        "description": "Return normalized quota windows, snapshot history, model quotas, and last refresh attempt for one credential. Reconciles stale local credential-scoped cooldown evidence up to the pre-read watermark when CPA affirmatively reports the credential available, without issuing a credential-wide CPA cooldown reset.",
         "produces": [
           "application/json"
         ],
@@ -11144,6 +11222,12 @@
             "description": "Client program filter",
             "name": "client_agent",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -11152,6 +11236,9 @@
             "schema": {
               "$ref": "#/definitions/api.TrendsTelemetryResponseDTO"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -11310,6 +11397,12 @@
             "description": "Client program filter",
             "name": "client_agent",
             "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "ETag from a previous response",
+            "name": "If-None-Match",
+            "in": "header"
           }
         ],
         "responses": {
@@ -11318,6 +11411,9 @@
             "schema": {
               "$ref": "#/definitions/api.TrendsUsageResponseDTO"
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "400": {
             "description": "Bad Request",
@@ -17221,6 +17317,14 @@
             "$ref": "#/definitions/quota.ClaudeResetGrant"
           }
         },
+        "reset_grants_error": {
+          "description": "ResetGrantsError carries a short sanitized status code when the supplementary\nClaude reset-grants read failed, so a refusal or outage is not mistaken for zero.",
+          "type": "string"
+        },
+        "reset_grants_observed": {
+          "description": "ResetGrantsObserved reports that a supplementary Claude reset-grants read\nsucceeded, so an empty grant list is distinguishable from an unavailable read.",
+          "type": "boolean"
+        },
         "status": {
           "description": "\"idle\", \"loading\", \"healthy\", \"warning\", \"exhausted\", \"error\", \"stale\", \"unpublished\"",
           "type": "string"
@@ -19555,6 +19659,7 @@
           ]
         },
         "client_ip": {
+          "description": "ClientIP is the address that names the caller, not the peer that delivered the\nrequest: it is the address CPA resolved from the forwarded headers when it\npublishes one, and otherwise the stored peer, except that a record holding only\nthe tunnel connector's loopback is read as the last valid hop of an untruncated\nforwarded chain (see usage.ClientAddress).",
           "type": "string"
         },
         "cost_usd": {
@@ -22341,6 +22446,15 @@
         "completion_price_per_1m": {
           "type": "number"
         },
+        "exclude_dates": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "holiday_calendar": {
+          "type": "string"
+        },
         "min_prompt_tokens": {
           "type": "integer"
         },
@@ -22361,6 +22475,12 @@
         },
         "utc_start": {
           "type": "integer"
+        },
+        "weekdays": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -23938,6 +24058,15 @@
         "completion_price_per_1m": {
           "type": "number"
         },
+        "exclude_dates": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "holiday_calendar": {
+          "type": "string"
+        },
         "min_prompt_tokens": {
           "type": "integer"
         },
@@ -23958,6 +24087,12 @@
         },
         "utc_start": {
           "type": "integer"
+        },
+        "weekdays": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -24139,6 +24274,14 @@
           "items": {
             "$ref": "#/definitions/quota.ClaudeResetGrant"
           }
+        },
+        "reset_grants_error": {
+          "description": "ResetGrantsError carries a short sanitized status code when the supplementary\nClaude reset-grants read failed, so a refusal or outage is not mistaken for zero.",
+          "type": "string"
+        },
+        "reset_grants_observed": {
+          "description": "ResetGrantsObserved reports that a supplementary Claude reset-grants read\nsucceeded, so an empty grant list is distinguishable from an unavailable read.",
+          "type": "boolean"
         },
         "status": {
           "description": "\"idle\", \"loading\", \"healthy\", \"warning\", \"exhausted\", \"error\", \"stale\", \"unpublished\"",

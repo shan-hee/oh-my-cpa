@@ -15,7 +15,6 @@ import (
 	"github.com/oh-my-cpa/oh-my-cpa/internal/cpa/gateway"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/cpa/management"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/operations"
-	"github.com/oh-my-cpa/oh-my-cpa/internal/quota"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/repository"
 )
 
@@ -119,7 +118,7 @@ func (h *Handler) inferenceClient(ctx context.Context, fingerprint string) (*gat
 	return gateway.NewClient(client.BaseURL(), key, h.cfg.TLSSkipVerify)
 }
 func (h *Handler) operationsService() *operations.Service {
-	service := &operations.Service{TLSSkipVerify: h.cfg.TLSSkipVerify, Pricing: h.pricing, Repo: h.repo, Cipher: h.cipher, Client: h.capabilityClient, Acquire: func(ctx context.Context) error {
+	service := &operations.Service{TLSSkipVerify: h.cfg.TLSSkipVerify, Pricing: h.pricing, Repo: h.repo, Cipher: h.cipher, Client: h.capabilityClient, Now: h.now, Acquire: func(ctx context.Context) error {
 		if err := h.providerWrites.acquire(ctx); err != nil {
 			return errors.New("write_busy")
 		}
@@ -244,7 +243,7 @@ func (h *Handler) operationsService() *operations.Service {
 				h.agent.lastRefresh[authIndex] = time.Now()
 				h.agent.refreshMu.Unlock()
 
-				value, err := h.refreshQuotaReading(ctx, quota.NewService(client), file, h.loadPriorNormalizedQuota(ctx, authIndex))
+				value, err := h.refreshQuotaReading(ctx, h.newQuotaService(client), file, h.loadPriorNormalizedQuota(ctx, authIndex))
 				if err != nil {
 					return operations.Quota{}, err
 				}

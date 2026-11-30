@@ -2,11 +2,20 @@ import React from 'react';
 import { act, render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, RouterProvider, createMemoryRouter } from 'react-router-dom';
+import { onlineManager } from '@tanstack/react-query';
 import { I18nProvider, makeT } from '../src/i18n';
 import {
+  CredentialQuota,
   CredentialQuotaPanel,
   type CredentialQuotaPanelProps,
 } from '../src/components/dashboard/CredentialQuota';
+import { DashboardProviders } from '../src/components/dashboard/DashboardProviders';
+import { RoutingPanel } from '../src/components/dashboard/routing/RoutingPanel';
+import { dashboardTailSwr } from '../src/components/dashboard/dashboardQueries';
+import { RouteActivityContext, RoutePollingContext } from '../src/performance/routeContract';
+import { useSwrQuery } from '../src/performance/swrContract';
+import { livePollInterval } from '../src/types/dashboard';
+import { setReducedMotionPreference } from '../src/utils/motionPreference';
 import {
   ModelPanelsProvider,
   ModelTrendPanel,
@@ -22,6 +31,7 @@ import { CredentialQuotaBody } from '../src/pages/quota/CredentialQuotaBody';
 import { QuotaCapacityButton, QuotaCapacityScope } from '../src/pages/quota/QuotaCapacityButton';
 import QuotaCapacityDialog from '../src/pages/quota/QuotaCapacityDialog';
 import { CredentialList } from '../src/pages/oauthManagement/CredentialList';
+import { CredentialCards } from '../src/pages/oauthManagement/CredentialCards';
 import { ProviderStrip } from '../src/pages/oauthManagement/ProviderStrip';
 import type { CredentialActions } from '../src/pages/oauthManagement/CredentialParts';
 import { OAuthManagementPage } from '../src/pages/oauthManagement/OAuthManagementPage';
@@ -352,6 +362,72 @@ describe('credential quota body details', () => {
       </MemoryRouter>,
     );
     expect(document.querySelector('[data-quota-reset="credits"]')).toBeNull();
+    expect(document.querySelector('[data-reset-zero="codex"]')?.textContent).toContain('0');
+  });
+
+  it('confirms observed zero resets only with reset-read evidence and surfaces reset read errors', () => {
+    const { rerender } = renderBody(quota('claude-ordered', [quotaWindow('five_hour', 60, 3)], {
+      provider: 'claude',
+      reset_grants_observed: true,
+      reset_grants: [
+        { id: 'grant-later', label: 'Monthly Bonus', resets_total: 2, resets_left: 2, ends_at_ms: NOW_MS + 10 * 24 * HOUR_MS },
+        { id: 'grant-soon', label: 'Weekly Reset', resets_total: 2, resets_left: 1, ends_at_ms: NOW_MS + 2 * 24 * HOUR_MS },
+      ],
+      reset_grants_error: 'rate_limited',
+    }));
+    const grantNodes = Array.from(document.querySelectorAll<HTMLElement>('[data-quota-reset-grant]'));
+    expect(grantNodes.map((node) => node.getAttribute('data-quota-reset-grant'))).toEqual(['grant-soon', 'grant-later']);
+    expect(screen.getByTestId('quota-reset-error-grants').textContent).toContain('rate limited');
+
+    // Without reset-read evidence (e.g. after a failed initial grants read and restart), do not claim 0.
+    rerender(
+      <MemoryRouter>
+        <I18nProvider>
+          <CredentialQuotaBody
+            item={quota('claude-unconfirmed', [quotaWindow('five_hour', 80, 3)], { provider: 'claude' })}
+            credentialLabel="claude-unconfirmed"
+            nowMS={NOW_MS}
+            isDemo={false}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    expect(document.querySelector('[data-reset-zero="claude"]')).toBeNull();
+
+    // Confirmed empty grants read displays explicit 0 in the meta row.
+    rerender(
+      <MemoryRouter>
+        <I18nProvider>
+          <CredentialQuotaBody
+            item={quota('claude-zero', [quotaWindow('five_hour', 80, 3)], { provider: 'claude', reset_grants_observed: true })}
+            credentialLabel="claude-zero"
+            nowMS={NOW_MS}
+            isDemo={false}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    expect(document.querySelector('[data-quota-reset="grants"]')).toBeNull();
+    expect(document.querySelector('[data-reset-zero="claude"]')?.textContent).toContain('0');
+
+    // Codex read failure with zero count surfaces a warning instead of silent 0.
+    rerender(
+      <MemoryRouter>
+        <I18nProvider>
+          <CredentialQuotaBody
+            item={quota('codex-err', [quotaWindow('five_hour', 80, 3)], {
+              provider: 'codex',
+              reset_credits: { available_count: 0, applicable_available_count: 0, error: 'HTTP 403' },
+            })}
+            credentialLabel="codex-err"
+            nowMS={NOW_MS}
+            isDemo={false}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    expect(document.querySelector('[data-reset-zero="codex"]')).toBeNull();
+    expect(screen.getByTestId('quota-reset-error-credits').textContent).toContain('HTTP 403');
   });
 
   it('keeps the drawer read-only and spends a credit only through the redemption dialog', async () => {
@@ -555,6 +631,87 @@ describe('credential list row', () => {
     expect(within(cells[1]).getByText('~2d left')).toBeTruthy();
   });
 
+  it('shows Claude and Codex reset badges on List and inline expiry rows on Card view', () => {
+    const onOpen = vi.fn();
+    const claudeItem = quota('claude-grants-row', [quotaWindow('five_hour', 50, 2)], {
+      type: 'claude',
+      provider: 'claude',
+      reset_grants: [
+        { id: 'grant-later', label: 'Monthly', resets_total: 2, resets_left: 2, ends_at_ms: NOW_MS + 9 * 24 * HOUR_MS },
+        { id: 'grant-soon', label: 'Weekly', resets_total: 2, resets_left: 1, ends_at_ms: NOW_MS + 2 * 24 * HOUR_MS },
+      ],
+    });
+    const codexItem = quota('codex-credits-card', [quotaWindow('five_hour', 30, 2)], {
+      type: 'codex',
+      provider: 'codex',
+      capabilities: { refresh_supported: true, clear_cooldown_supported: true, reset_credit_supported: true },
+      reset_credits: {
+        available_count: 2,
+        applicable_available_count: 2,
+        credits: [
+          { id: 'c-late', status: 'available', expires_at_ms: NOW_MS + 14 * 24 * HOUR_MS },
+          { id: 'c-early', status: 'available', expires_at_ms: NOW_MS + 3 * 24 * HOUR_MS },
+        ],
+      },
+    });
+    const claudeErrorItem = quota('claude-error-row', [quotaWindow('five_hour', 70, 2)], {
+      type: 'claude',
+      provider: 'claude',
+      reset_grants_error: 'rate_limited',
+    });
+
+    const listView = renderCredentialRow(claudeItem, {
+      onOpen,
+      fileOverrides: { type: 'claude', provider: 'claude' },
+    });
+    const badge = within(listView.container).getByRole('button', { name: /3 resets left/i });
+    fireEvent.click(badge);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    listView.unmount();
+
+    const errListView = renderCredentialRow(claudeErrorItem, {
+      fileOverrides: { type: 'claude', provider: 'claude' },
+    });
+    expect(within(errListView.container).getByRole('button', { name: /Reset info unavailable/i })).toBeTruthy();
+    errListView.unmount();
+
+    const files = [
+      file('codex-credits-card', { type: 'codex', provider: 'codex' }),
+      file('claude-grants-row', { type: 'claude', provider: 'claude' }),
+      file('claude-error-row', { type: 'claude', provider: 'claude' }),
+    ];
+    const { records } = buildOAuthWorkspaceProjection(files, [codexItem, claudeItem, claudeErrorItem], []);
+    const sections = buildCredentialSections(records, records);
+    const actions: CredentialActions = {
+      isBusy: () => false, isRefreshingQuota: () => false, siwcBadge: () => undefined,
+      onSelect: vi.fn(), onPick: vi.fn(), onToggle: vi.fn(), onDownload: vi.fn(), onDelete: vi.fn(), onOpen, onRename: vi.fn(async () => true),
+      onRefreshQuota: vi.fn(), onClearCooldown: vi.fn(), onRedeemCredit: vi.fn(), onReauthenticate: vi.fn(), onOpenSIWC: vi.fn(), onOpenModelRules: vi.fn(),
+    };
+    const cardView = render(
+      <MemoryRouter>
+        <I18nProvider>
+          <CredentialCards
+            groups={sections.map((section) => ({ ...section, title: section.provider }))}
+            selectedKeys={new Set()}
+            isSelecting={false}
+            nowMS={NOW_MS}
+            actions={actions}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    const codexCreditRows = Array.from(cardView.container.querySelectorAll<HTMLElement>('[data-card-reset-credit]'));
+    expect(codexCreditRows.map((row) => row.getAttribute('data-card-reset-credit'))).toEqual(['c-early', 'c-late']);
+
+    const claudeGrantRows = Array.from(cardView.container.querySelectorAll<HTMLElement>('[data-card-reset-grant]'));
+    expect(claudeGrantRows.map((row) => row.getAttribute('data-card-reset-grant'))).toEqual(['grant-soon', 'grant-later']);
+
+    // Card mode shows reset read errors once (inline below quota tracks), not repeated in the traits row.
+    expect(cardView.container.querySelector('[data-quota-reset-error="true"]')).toBeNull();
+    expect(cardView.container.querySelector('[data-card-reset-error="claude"]')?.textContent).toContain('rate limited');
+    cardView.unmount();
+  });
+
   it('hides capacity trigger when a window has no capacity estimate and shows estimated full total when available', () => {
     const { container } = renderCredentialRow(quota('codex-forecast-row', [
       {
@@ -708,6 +865,132 @@ describe('credential list row', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Redeem credit' }));
     await waitFor(() => expect(onRedeemCredit).toHaveBeenCalledWith(expect.objectContaining({ authIndex: 'codex-menu-redeem' }), 'c-early'));
     expect(onRedeemCredit).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks credit expiry while the row-menu redemption dialog stays open and at confirmation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const baseNow = Date.parse('2026-10-10T08:00:00Z');
+    vi.setSystemTime(baseNow);
+    const onRedeemCredit = vi.fn(async () => undefined);
+    try {
+      const renderMenuRow = () => renderCredentialRow(
+        quota('codex-menu-expiry', [quotaWindow('five_hour', 20, 3)], {
+          capabilities: { refresh_supported: true, clear_cooldown_supported: true, reset_credit_supported: true },
+          reset_credits: {
+            available_count: 2,
+            applicable_available_count: 2,
+            credits: [
+              { id: 'c-later', status: 'available', expires_at_ms: baseNow + HOUR_MS },
+              { id: 'c-soon', status: 'available', expires_at_ms: baseNow + 5_000 },
+            ],
+          },
+        }),
+        { onRedeemCredit, fileOverrides: { display_name: 'Expiring Codex' } },
+      );
+
+      const firstView = renderMenuRow();
+      // Closed row menus must not attach per-row timers.
+      expect(vi.getTimerCount()).toBe(0);
+
+      const openFromMenu = () => {
+        fireEvent.click(screen.getByRole('button', { name: 'More actions: codex-menu-expiry' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Use a reset' }));
+        return screen.getByRole('dialog');
+      };
+
+      // 1. Opening preselects the soonest credit; advancing 30s expires it without substituting c-later.
+      let dialog = openFromMenu();
+      let radios = within(dialog).getAllByRole('radio');
+      expect(radios.map((radio) => radio.getAttribute('data-redeem-credit'))).toEqual(['c-soon', 'c-later']);
+      expect(radios[0].getAttribute('aria-checked')).toBe('true');
+
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+
+      const confirmBtn = within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement;
+      expect(confirmBtn.disabled).toBe(true);
+      expect(dialog.textContent).toContain(makeT('en')('quota.reset_credit_selection_changed'));
+      radios = within(dialog).getAllByRole('radio');
+      expect(radios.map((radio) => radio.getAttribute('data-redeem-credit'))).toEqual(['c-later']);
+      expect(radios[0].getAttribute('aria-checked')).toBe('false');
+      expect(onRedeemCredit).not.toHaveBeenCalled();
+
+      // Explicitly picking the remaining eligible credit enables confirmation and dispatches its ID.
+      fireEvent.click(radios[0]);
+      expect(radios[0].getAttribute('aria-checked')).toBe('true');
+      expect(confirmBtn.disabled).toBe(false);
+      await act(async () => {
+        fireEvent.click(confirmBtn);
+      });
+      expect(onRedeemCredit).toHaveBeenCalledTimes(1);
+      expect(onRedeemCredit).toHaveBeenLastCalledWith(expect.objectContaining({ authIndex: 'codex-menu-expiry' }), 'c-later');
+      firstView.unmount();
+
+      // 2. If wall time passes expiry before a timer fires, confirmation still blocks the expired ID.
+      vi.setSystemTime(baseNow);
+      const secondView = renderMenuRow();
+      dialog = openFromMenu();
+      const confirmBeforeTick = within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement;
+      expect(confirmBeforeTick.disabled).toBe(false);
+
+      vi.setSystemTime(baseNow + 30_000);
+      await act(async () => {
+        fireEvent.click(confirmBeforeTick);
+      });
+      expect(onRedeemCredit).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(confirmBeforeTick.disabled).toBe(true);
+      expect(dialog.textContent).toContain(makeT('en')('quota.reset_credit_selection_changed'));
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      // After exit animations settle, no dialog expiry timer should remain pending.
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Reopening after c-soon expired starts fresh on c-later without a stale unavailable notice.
+      dialog = openFromMenu();
+      expect(dialog.textContent).not.toContain(makeT('en')('quota.reset_credit_selection_changed'));
+      expect(dialog.querySelector('[data-redeem-credit="c-later"]')).toBeTruthy();
+      expect((within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement).disabled).toBe(false);
+
+      // Advancing past the last remaining credit's expiry blocks confirmation cleanly.
+      act(() => {
+        vi.advanceTimersByTime(HOUR_MS);
+      });
+      expect((within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(dialog.textContent).toContain(makeT('en')('quota.reset_credit_none_eligible'));
+      secondView.unmount();
+
+      // 3. An explicit eligible selection is preserved when another credit expires while open.
+      vi.setSystemTime(baseNow);
+      const thirdView = renderMenuRow();
+      dialog = openFromMenu();
+      radios = within(dialog).getAllByRole('radio');
+      fireEvent.click(radios[1]);
+      expect(radios[1].getAttribute('aria-checked')).toBe('true');
+
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+
+      const confirmPreserved = within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement;
+      expect(confirmPreserved.disabled).toBe(false);
+      expect(dialog.textContent).not.toContain(makeT('en')('quota.reset_credit_selection_changed'));
+      radios = within(dialog).getAllByRole('radio');
+      expect(radios.map((radio) => radio.getAttribute('data-redeem-credit'))).toEqual(['c-later']);
+      expect(radios[0].getAttribute('aria-checked')).toBe('true');
+      await act(async () => {
+        fireEvent.click(confirmPreserved);
+      });
+      expect(onRedeemCredit).toHaveBeenCalledTimes(2);
+      expect(onRedeemCredit).toHaveBeenLastCalledWith(expect.objectContaining({ authIndex: 'codex-menu-expiry' }), 'c-later');
+      thirdView.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1407,6 +1690,239 @@ describe('dashboard model panels and heatmap alignment states', () => {
       expect(view.container.querySelector('.heatmap-inner > .heatmap-head')).not.toBeNull();
     } finally {
       view.unmount();
+    }
+  });
+
+  it('halts polling, invalidations, and reconnects while Dashboard is parked off-screen and revalidates fresh data on return while keeping visible tail cadence', async () => {
+    const prevOnline = onlineManager.isOnline();
+    let visibilitySpy: ReturnType<typeof vi.spyOn> | undefined;
+    let view: ReturnType<typeof renderWithOmc> | undefined;
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+      const baseNow = Date.parse('2026-11-29T10:00:00Z');
+      vi.setSystemTime(baseNow);
+      setReducedMotionPreference('on');
+      onlineManager.setOnline(true);
+
+      let generation = 1;
+      const api = installOmcApi();
+      api.on('GET', '/management/auth-files', () => ({ files: [file('ample', { email: 'ample@example.com' })] }));
+      api.on('GET', '/management/quota', () => ({ quotas: [quota('ample', [quotaWindow('five_hour', generation === 1 ? 90 : 72, 3)])] }));
+      api.on('GET', '/management/dashboard/token-heatmap', () => ({
+        timezone: 'UTC',
+        first_stored_ms: baseNow - 86_400_000,
+        as_of_ms: Date.now(),
+        days: [{
+          day: '2026-11-29',
+          from_ms: baseNow - 3_600_000,
+          to_ms: Date.now(),
+          tokens: generation === 1 ? 1000 : 5500,
+          requests: generation === 1 ? 10 : 13,
+          failures: 0,
+          input: 0,
+          output: 0,
+          reasoning: 0,
+          cache_read: 0,
+          cache_creation: 0,
+        }],
+      }));
+      api.on('GET', '/management/dashboard/providers', () => ({
+        window: { preset: '1h', from: baseNow - 3_600_000, to: Date.now(), bucket_ms: 60_000, minutes: 60, complete: true, open_end: true },
+        bucket_ms: 60_000,
+        providers: [{ id: 'codex', total: generation === 1 ? 10 : 13, success: generation === 1 ? 10 : 13, failure: 0, success_rate: 100 }],
+        partial_errors: [],
+      }));
+      api.on('GET', '/usage/routing', () => ({
+        as_of_ms: Date.now(),
+        window_ms: 60_000,
+        has_more: false,
+        records: generation === 1 ? [] : [{
+          id: 101,
+          timestamp_ms: Date.now() - 5_000,
+          latency_ms: 300,
+          model: 'gpt-live-return',
+          provider: 'codex',
+          auth_index: 'ample',
+          status: 'success',
+          tokens_total: 1500,
+        }],
+        cooldowns: [],
+      }));
+      api.on('GET', '/management/dashboard/tail', () => ({
+        window: { preset: '1h', from: baseNow - 3_600_000, to: Date.now(), bucket_ms: 60_000, minutes: 60, complete: true, open_end: true },
+        requests: { total: generation === 1 ? 10 : 13, success: generation === 1 ? 10 : 13, failed: 0, success_rate: 100, series: [] },
+        tokens: { total: generation === 1 ? 1000 : 5500, input: 0, output: 0, reasoning: 0, cached: 0, cache_read: 0, cache_creation: 0, series: [] },
+        metrics: { rpm: 1, tpm: 100, cache_rate: 0, cost: 0, cost_source: 'none', cost_note: '', avg_latency_ms: 300, avg_ttft_ms: 50 },
+        partial_errors: [],
+        live: { as_of_ms: Date.now(), bucket_ms: 60_000, series_start_ms: baseNow - 3_600_000, tail_from_ms: Date.now() - 120_000 },
+      }));
+
+      const TailProbe: React.FC<{ isPolling: boolean }> = ({ isPolling }) => {
+        const tail = useSwrQuery(dashboardTailSwr, 'preset=1h', {
+          enabled: isPolling,
+          refetchInterval: livePollInterval(60_000),
+          refetchOnWindowFocus: false,
+        });
+        return <span data-testid="tail-total">{tail.data?.requests.total ?? 0}</span>;
+      };
+
+      const overviewStub: Parameters<typeof DashboardProviders>[0]['overview'] = {
+        status: 'connected',
+        cpa_connected: true,
+        counts: { management_keys: 0, provider_keys: 0, credentials: 1, models: 1 },
+        traffic: { bucket_minutes: 1, window_minutes: 60, buckets: [], total_success: 10, total_failure: 0, total: 10, success_rate: 100 },
+        providers: [],
+        credentials: { total: 1, active: 1, disabled: 0, unavailable: 0, by_type: [] },
+        partial_errors: [],
+      };
+
+      let setGate!: (next: { active: boolean; polling: boolean }) => void;
+      const Harness: React.FC = () => {
+        const [gate, _setGate] = React.useState({ active: true, polling: true });
+        setGate = _setGate;
+        return (
+          <MemoryRouter>
+            <ThemeProvider>
+              <TokenDisplayProvider>
+                <CurrencyDisplayProvider>
+                  <RouteActivityContext.Provider value={gate.active}>
+                    <RoutePollingContext.Provider value={gate.polling}>
+                      <CredentialQuota />
+                      <TokenHeatmap />
+                      <DashboardProviders overview={overviewStub} query="preset=1h" range={{ preset: '1h' }} enabled />
+                      <RoutingPanel />
+                      <TailProbe isPolling={gate.polling} />
+                    </RoutePollingContext.Provider>
+                  </RouteActivityContext.Provider>
+                </CurrencyDisplayProvider>
+              </TokenDisplayProvider>
+            </ThemeProvider>
+          </MemoryRouter>
+        );
+      };
+
+      const watchedPaths = [
+        '/management/auth-files',
+        '/management/quota',
+        '/management/dashboard/token-heatmap',
+        '/management/dashboard/providers',
+        '/usage/routing',
+        '/management/dashboard/tail',
+        '/management/identity-directory',
+      ] as const;
+
+      const counts = () => Object.fromEntries(
+        watchedPaths.map((p) => [p, api.requests.filter((r) => r.path === p).length]),
+      );
+
+      const flushMicrotasks = async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        for (let i = 0; i < 6; i += 1) {
+          await Promise.resolve();
+        }
+      };
+
+      view = renderWithOmc(<Harness />);
+      await act(async () => {
+        await flushMicrotasks();
+      });
+      const initial = counts();
+      for (const p of watchedPaths) {
+        expect(initial[p], `${p} initial read`).toBeGreaterThanOrEqual(1);
+      }
+      expect(screen.getByTestId('tail-total').textContent).toBe('10');
+
+      // 1. Visible sliding-window tail cadence follows livePollInterval(60_000) = 5_000ms.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(counts()['/management/dashboard/tail'] - initial['/management/dashboard/tail']).toBe(2);
+
+      // 2. Park Dashboard off-screen for 120s and fire invalidations, focus, and reconnects.
+      const beforePark = counts();
+      await act(async () => {
+        setGate({ active: false, polling: false });
+        await flushMicrotasks();
+      });
+
+      generation = 2;
+      visibilitySpy = vi.spyOn(document, 'visibilityState', 'get');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(75_000);
+        await view!.client.invalidateQueries({ queryKey: ['management-auth-files'] });
+        await view!.client.invalidateQueries({ queryKey: ['management-quota'] });
+        await view!.client.invalidateQueries({ queryKey: ['management-identity-directory'] });
+        await view!.client.invalidateQueries({ queryKey: ['dashboard-providers'] });
+        await view!.client.invalidateQueries({ queryKey: ['dashboard-token-heatmap'] });
+        await view!.client.invalidateQueries({ queryKey: ['usage-routing'] });
+        await view!.client.invalidateQueries({ queryKey: ['dashboard-tail'] });
+        visibilitySpy!.mockReturnValue('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+        visibilitySpy!.mockReturnValue('visible');
+        document.dispatchEvent(new Event('visibilitychange'));
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+        await vi.advanceTimersByTimeAsync(45_000);
+        await flushMicrotasks();
+      });
+
+      const afterPark = counts();
+      for (const p of watchedPaths) {
+        expect(afterPark[p] - beforePark[p], `${p} off-screen leak over 120s`).toBe(0);
+      }
+
+      // 3. Return to Dashboard: every endpoint immediately revalidates fresh generation-2 data.
+      await act(async () => {
+        setGate({ active: true, polling: true });
+      });
+      await act(async () => {
+        await flushMicrotasks();
+      });
+      const afterReturn = counts();
+      for (const p of watchedPaths) {
+        expect(afterReturn[p] - afterPark[p], `${p} return revalidation`).toBeGreaterThanOrEqual(1);
+      }
+      expect(screen.getByTestId('tail-total').textContent).toBe('13');
+
+      // 4. Short 5s park without invalidation preserves 0ms cache (no redundant refetches).
+      const beforeShortPark = counts();
+      await act(async () => {
+        setGate({ active: false, polling: false });
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        setGate({ active: true, polling: true });
+        await flushMicrotasks();
+      });
+      const afterShortReturn = counts();
+      for (const p of [
+        '/management/auth-files',
+        '/management/quota',
+        '/management/dashboard/token-heatmap',
+        '/management/dashboard/providers',
+        '/management/identity-directory',
+      ] as const) {
+        expect(afterShortReturn[p] - beforeShortPark[p], `${p} short-park cache hit`).toBe(0);
+      }
+
+      // 5. Visible tail polling cadence remains intact after return (5_000ms interval).
+      const tailBeforeResume = counts()['/management/dashboard/tail'];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(counts()['/management/dashboard/tail'] - tailBeforeResume).toBe(2);
+    } finally {
+      view?.unmount();
+      visibilitySpy?.mockRestore();
+      setReducedMotionPreference('system');
+      onlineManager.setOnline(prevOnline);
+      vi.useRealTimers();
     }
   });
 });
