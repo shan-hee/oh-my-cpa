@@ -33,6 +33,10 @@ const (
 	// which provider serves a request is the routing arrangement's business, never this order.
 	PreferenceProviderOrder = "provider_order"
 
+	// PreferenceProviderListView is the AI providers list's stored view: the order it is drawn in,
+	// the custom order above or CPA's routing priority. It only reads priority; it never writes it.
+	PreferenceProviderListView = "provider_list_view"
+
 	// PreferenceCredentialOrder is the OAuth list's display order: each provider section mapped
 	// to its credential file names in the order the operator arranged them. A credential the
 	// document does not name follows the named ones, so an added credential needs no rewrite.
@@ -76,6 +80,7 @@ const (
 	PreferenceTokenStyle          = "omc_token_style"
 	PreferenceTpsCalculationMode  = "omc_tps_calculation_mode"
 	PreferenceModelView           = "omc_models_view"
+	PreferenceHeatmapView         = "omc_heatmap_view"
 	PreferenceRequestModelIcons   = "omc_request_model_icons"
 	PreferenceDashboardComparison = "omc_dashboard_comparison"
 	PreferenceTheme               = "omc_theme"
@@ -91,6 +96,10 @@ const (
 	// own order, so a release that adds a group or an entry needs no rewrite of what is stored.
 	PreferenceNavOrder = "omc_nav_order"
 
+	// PreferenceNavFolded is the console rail's folded groups, as an array of group keys. A folded
+	// group shows only its heading; an absent document leaves the console's own default folds.
+	PreferenceNavFolded = "omc_nav_folded"
+
 	// PreferenceDashboardOrder is the display order of the dashboard's own lists: each list's name
 	// mapped to its row keys in the order the operator dragged them into. A row the document does
 	// not name follows the named ones in the list's own order, so new rows need no rewrite, and a
@@ -102,6 +111,11 @@ const (
 	// PreferenceSidebarCollapsed remembers the desktop rail independently of the transient phone drawer.
 	PreferenceSidebarCollapsed = "omc_sidebar_collapsed"
 
+	// PreferenceSidebarWidth is the width in pixels the operator dragged the expanded desktop rail
+	// to. The console pulls it into the rail's own range when it draws, so a later release that
+	// changes the range needs no rewrite.
+	PreferenceSidebarWidth = "omc_sidebar_width"
+
 	// PreferenceDrawerWidths maps a side panel's width key to the width in pixels the operator
 	// dragged it to. It records the width asked for; the console clamps it to the window when it
 	// draws the panel, so a narrower window does not overwrite a wide monitor's choice.
@@ -112,10 +126,11 @@ const (
 	// adds is missing from an older document, and the console places and shows it by default.
 	PreferenceDashboardLayout = "omc_dashboard_layout"
 
-	// PreferenceFonts maps a typographic role - `ui` for the interface, `mono` for code
-	// and figures - to a built-in typeface or an installed family (`font:<id>`). A role
-	// left out uses the console's default. References to installed families are checked
-	// on write, and deleting a family clears the roles that used it.
+	// PreferenceFonts maps a typographic role - `ui` for the interface, `mono` for every
+	// data value - to a built-in typeface or a library family (`font:<id>`), the choices
+	// every device can draw. A family on one reader's device is kept by that browser alone.
+	// A role left out uses the console's default. References to library families are
+	// checked on write, and deleting a family clears the roles that used it.
 	PreferenceFonts = "omc_fonts"
 
 	// PreferencePlaygroundSession persists the single latest playground session:
@@ -150,7 +165,7 @@ const (
 	// interval in hours (0 disables scheduled refreshes while keeping manual refresh working).
 	PreferenceExchangeRateRefresh = "omc_exchange_rate_refresh"
 
-	// PreferenceOMCPluginSource is whether Oh My CPA's own plugin registry is listed in
+	// PreferenceOMCPluginSource is whether the OMC-Community plugin registry is listed in
 	// the plugin store. The server reads it: the store reconciles CPA's
 	// `plugins.store-sources` with it, which is what keeps the registry present without
 	// anyone configuring it and removes it when the operator switches it off. A

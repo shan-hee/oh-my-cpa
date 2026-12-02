@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { guardBrowserContext, isOptional } from './acceptance/browser-guard.mjs';
+import { guardBrowserContext } from './acceptance/browser-guard.mjs';
 import { launchBrowser, closeBrowser, stopProcess, closeServer, withinBudget } from './acceptance/lifecycle.mjs';
 // Deterministic browser acceptance against an isolated fake CPA by default.
 // Set OMCPA_LIVE_CPA=1 to run the separately maintained live-system smoke.
@@ -30,6 +30,7 @@ import { runRequestListAcceptance } from './acceptance/request-list.mjs';
 import { runAddProviderAcceptance } from './acceptance/add-provider.mjs';
 import { runMcpAcceptance } from './acceptance/mcp.mjs';
 import { auditNativePluginHostResponse, isNativePluginHostResponse, settleNativeResponseAudits, runPluginHostedPageAcceptance } from './acceptance/plugin-host.mjs';
+import { createFakeRankingServer, runRankingAcceptance } from './acceptance/ranking.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -56,6 +57,7 @@ let appProcess;
 let browser;
 let network;
 let fakeCpa;
+let fakeRanking;
 let appURL;
 let page;
 const nativeResponseAudits = [];
@@ -189,6 +191,13 @@ try {
     fakeCpa.server.listen(0, '127.0.0.1', resolve);
   });
   const cpaPort = fakeCpa.server.address().port;
+  fakeRanking = createFakeRankingServer();
+  await new Promise((resolve, reject) => {
+    fakeRanking.server.once('error', reject);
+    fakeRanking.server.listen(0, '127.0.0.1', resolve);
+  });
+  const rankingPort = fakeRanking.server.address().port;
+  const fakeRankingURL = `http://127.0.0.1:${rankingPort}`;
   const appPort = await freePort();
   appURL = `http://127.0.0.1:${appPort}/omc`;
 
@@ -243,6 +252,7 @@ try {
       // runner's locale rather than anything this suite asserts. Pinning it keeps a run
       // reproducible on a developer's machine and in CI alike.
       OMCPA_DEFAULT_LANGUAGE: 'zh',
+      OMCPA_RANKING_SERVICE_URL: fakeRankingURL,
       OMCPA_MASTER_KEY: MASTER_KEY,
       OMCPA_CPA_BASE_URL: `http://127.0.0.1:${cpaPort}`,
       OMCPA_CPA_MANAGEMENT_KEY: FAKE_CPA_MANAGEMENT_KEY,
@@ -299,7 +309,7 @@ try {
 
   cancellation.signal.throwIfAborted();
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
-  network = await guardBrowserContext(context, [appURL, FAKE_INSTALLED_PLUGIN_LOGO_URL, FAKE_UNINSTALLED_PLUGIN_LOGO_URL]);
+  network = await guardBrowserContext(context, [appURL, fakeRankingURL, FAKE_INSTALLED_PLUGIN_LOGO_URL, FAKE_UNINSTALLED_PLUGIN_LOGO_URL]);
   page = await context.newPage();
   const externalImageReferers = new Map();
   // These two declared images are synthetic; no publisher is contacted by acceptance.
@@ -317,13 +327,11 @@ try {
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
     if (/status of 401 \(Unauthorized\)/i.test(message.text())) return;
-    // The guard blocks the optional font CDN on purpose; see `isOptional`.
-    if (isOptional(message.location().url)) return;
     consoleErrors.push(message.text());
   });
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.on('requestfailed', (request) => {
-    if (request.failure()?.errorText === 'net::ERR_ABORTED' || isOptional(request.url())) return;
+    if (request.failure()?.errorText === 'net::ERR_ABORTED') return;
     requestFailures.push(`${request.method()} ${request.url()} ${request.failure()?.errorText ?? ''}`);
   });
   page.on('response', async (response) => {
@@ -354,6 +362,19 @@ try {
     `report-only=${initialHeaders['content-security-policy-report-only'] ?? ''} enforced=${initialHeaders['content-security-policy'] ?? ''} referrer=${initialHeaders['referrer-policy'] ?? ''}`);
   await page.locator('input[type="password"]').waitFor({ state: 'visible' });
   check('unauthenticated route shows sign-in', await page.locator('input[type="password"]').isVisible());
+
+  const loginLanguage = page.getByRole('button', { name: '界面语言', exact: true });
+  const loginLanguageMenu = page.getByRole('menu');
+  await loginLanguage.press('ArrowDown');
+  await loginLanguageMenu.waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  await checkEventually('closing the sign-in language menu returns keyboard focus to its trigger',
+    () => loginLanguage.and(page.locator(':focus')).isVisible());
+  await loginLanguage.press('ArrowDown');
+  await loginLanguageMenu.getByRole('menuitemradio', { name: /English/ }).click();
+  await checkEventually('the sign-in language menu switches the document language',
+    () => page.locator('html[lang="en"]').count());
+
   await page.locator('input[type="password"]').fill('wrong-fixture-key');
   await page.locator('button[type="submit"]').click();
   await page.locator('.auth-alert').waitFor({ state: 'visible' });
@@ -362,6 +383,26 @@ try {
   await page.locator('button[type="submit"]').click();
   await page.locator('.app-shell:not(.shell-loading)').waitFor({ state: 'visible', timeout: 15000 });
   check('valid sign-in creates an administrator session', await page.locator('.app-shell:not(.shell-loading)').isVisible());
+
+  await page.goto(`${appURL}/omc-settings`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('combobox', { name: 'Language', exact: true }).click();
+  await page.getByPlaceholder('Search', { exact: true }).fill('tieng');
+  const languageOptions = page.getByRole('listbox', { name: 'Language' }).getByRole('option');
+  await checkEventually('the settings language search filters to the matching option',
+    async () => (await languageOptions.count()) === 1 && await languageOptions.filter({ hasText: 'Tiếng Việt' }).isVisible());
+  await languageOptions.filter({ hasText: 'Tiếng Việt' }).click();
+  await checkEventually('settings can switch to the on-demand Vietnamese catalog',
+    () => page.locator('html[lang="vi-VN"]').count());
+
+  const desktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Công cụ console' }).click();
+  await page.getByRole('group', { name: 'Công cụ console' }).getByRole('combobox', { name: 'Ngôn ngữ' }).click();
+  const languageSheet = page.getByRole('dialog', { name: /^(Ngôn ngữ|界面语言)$/ });
+  await languageSheet.getByRole('option', { name: /简体中文/ }).click();
+  await checkEventually('selecting a language in the phone tools sheet applies it and closes the sheet',
+    async () => (await page.locator('html[lang="zh-CN"]').count()) === 1 && !(await languageSheet.isVisible()));
+  await page.setViewportSize(desktopViewport);
 
   const withProviderSecrets = { pageSecrets: providerSecrets };
   await auditRoutes(page, responseBodies, [
@@ -410,6 +451,7 @@ try {
   await runRequestListAcceptance({ appURL, page, check });
   await runMcpAcceptance({ appURL, page, check });
   if (!smokeOnly) {
+    await runRankingAcceptance({ appURL, page, check, checkEventually, fakeRanking, fakeRankingURL });
     await runAddProviderAcceptance({ appURL, page, check, checkEventually, fakeCpa });
     await runPluginHostedPageAcceptance({ appURL, page, check });
   }
@@ -466,7 +508,10 @@ try {
     finally {
       try { await stopApp().catch(error => { failures.push(`App teardown: ${error.message}`); throw error; }); }
       finally {
-        try { if (fakeCpa) await closeServer(fakeCpa.server).catch(error => { failures.push(`Fixture teardown: ${error.message}`); throw error; }); }
+        try {
+          if (fakeCpa) await closeServer(fakeCpa.server).catch(error => { failures.push(`Fixture teardown: ${error.message}`); throw error; });
+          if (fakeRanking) await closeServer(fakeRanking.server).catch(error => { failures.push(`Ranking fixture teardown: ${error.message}`); throw error; });
+        }
         finally {
           fs.rmSync(temporary, { recursive: true, force: true });
           process.removeListener('SIGINT', onInterrupt);

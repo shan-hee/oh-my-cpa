@@ -3,6 +3,7 @@ import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
 import { cn } from '@/lib/utils';
 import { LineSlot } from '@/components/ui/line-slot';
 import { DropdownCaret } from '@/components/ui/dropdown-caret';
+import { OVERLAY_Z } from '@/components/ui/overlay-z';
 
 export interface AutoCompleteOption {
   value: string;
@@ -97,12 +98,14 @@ export function AutoComplete({
       <div
         ref={anchorRef}
         data-slot="autocomplete"
+        data-status={status}
         data-popup-open={showPopup ? '' : undefined}
         style={style}
         className={cn(
-          'group/autocomplete relative inline-flex h-8 w-full min-w-0 items-center rounded-md border-0 bg-field text-base text-foreground shadow-well transition-[background-color,box-shadow] hover:not-focus-within:bg-field-hover hover:not-focus-within:shadow-field-hover focus-within:shadow-field-focus [@media(pointer:coarse)]:min-h-10',
+          'group/autocomplete relative inline-flex h-8 w-full min-w-0 items-center rounded-md border-0 bg-field text-body text-foreground shadow-well transition-[background-color,box-shadow] hover:not-focus-within:bg-field-hover hover:not-focus-within:shadow-field-hover focus-within:shadow-field-focus [@media(pointer:coarse)]:min-h-10',
           disabled && 'cursor-not-allowed opacity-50',
           status === 'error' && 'shadow-field-invalid focus-within:shadow-field-invalid-focus',
+          status === 'warning' && 'shadow-field-warning hover:not-focus-within:shadow-field-warning focus-within:shadow-field-warning-focus',
           className,
         )}
       >
@@ -155,7 +158,7 @@ export function AutoComplete({
             }
           }}
           className={cn(
-            'h-full min-w-0 flex-1 border-0 bg-transparent px-2.5 text-base text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed',
+            'h-full min-w-0 flex-1 border-0 bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed',
             showCaret && 'pr-1',
             inputClassName,
           )}
@@ -185,7 +188,8 @@ export function AutoComplete({
           align="start"
           sideOffset={6}
           collisionPadding={12}
-          className="z-[1150] outline-none"
+          style={{ zIndex: OVERLAY_Z.select }}
+          className="outline-none"
         >
           <PopoverPrimitive.Popup
             data-slot="combobox-content"
@@ -209,7 +213,7 @@ export function AutoComplete({
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => commitOption(opt)}
                   className={cn(
-                    'flex min-h-8 w-full cursor-pointer items-center truncate rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-base text-foreground outline-none transition-colors select-none [@media(pointer:coarse)]:min-h-10',
+                    'flex min-h-8 w-full cursor-pointer items-center truncate rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-body text-foreground outline-none transition-colors select-none [@media(pointer:coarse)]:min-h-10',
                     idx === activeIndex && 'bg-hover-inset',
                     opt.value === value && 'bg-selected font-medium',
                     opt.disabled && 'pointer-events-none opacity-45',

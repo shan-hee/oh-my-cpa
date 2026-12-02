@@ -9,7 +9,6 @@ export const ANOMALY_LIMITS = {
   initialCSS: { raw: 224 * 1024, gzip: 48 * 1024 },
   largestJS: { raw: 3328 * 1024 },
   totalJS: { raw: 14 * 1024 * 1024 },
-  // The console font's hinted Latin side is about 3 MiB of shards a browser fetches on demand.
   totalDist: { raw: 24 * 1024 * 1024 },
   lobeSVG: { raw: 2 * 1024 * 1024 },
 };
@@ -68,6 +67,9 @@ export function walkStaticGraph(chunks, roots) {
 function isDeferredModule(moduleId) {
   return moduleId.startsWith('web/src/pages/')
     || moduleId === 'web/src/components/common/AppLayout.tsx'
+    || moduleId === 'web/src/components/common/LanguageSelect.tsx'
+    || moduleId === 'web/src/components/common/SearchSelect.tsx'
+    || moduleId === 'web/src/components/ui/combobox.tsx'
     || moduleId === 'web/src/components/config/YamlSourceEditor.tsx'
     || moduleId === 'web/src/demo/sandbox.ts'
     || /^node_modules\/(?:recharts\/|d3-[^/]+\/|monaco-editor\/|react-markdown\/|remark-gfm\/)/.test(moduleId);

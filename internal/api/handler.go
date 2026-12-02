@@ -31,6 +31,7 @@ import (
 	"github.com/oh-my-cpa/oh-my-cpa/internal/domain"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/exchangerate"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/fontasset"
+	"github.com/oh-my-cpa/oh-my-cpa/internal/ranking"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/repository"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/security"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/statecoord"
@@ -66,6 +67,7 @@ type Handler struct {
 	// pricing serves model prices and the OpenRouter sync; nil until SetPricing.
 	pricing       PricingManager
 	exchangeRates *exchangerate.Service
+	ranking       *ranking.Service
 	// release observes both products' published versions; nil until SetRelease. Nil
 	// means the page reports "not checked yet" rather than failing.
 	release ReleaseManager
@@ -107,6 +109,9 @@ type Handler struct {
 	nowFn func() time.Time
 
 	siwcBindings siwcBindingStore
+
+	rankingAuditMu       sync.Mutex
+	rankingAdmittedReqID string
 
 	configMu       sync.Mutex
 	startTime      time.Time
@@ -296,6 +301,20 @@ func (h *Handler) routes() chi.Router {
 				v1.Get("/management/trends/quota", h.trendsQuota)
 				v1.Get("/management/trends/usage", h.trendsUsage)
 				v1.Get("/management/trends/telemetry", h.trendsTelemetry)
+				v1.Get("/management/ranking/status", h.getRankingStatus)
+				v1.Get("/management/ranking/leaderboard", h.getRankingLeaderboard)
+				v1.Get("/management/ranking/avatars/{id}", h.getRankingAvatarImage)
+				v1.Head("/management/ranking/avatars/{id}", h.headRankingAvatarImage)
+				v1.Get("/management/ranking/avatars/github/{user_id}", h.getRankingGitHubAvatar)
+				v1.Head("/management/ranking/avatars/github/{user_id}", h.headRankingGitHubAvatar)
+				v1.Get("/management/ranking/preview", h.previewRankingDay)
+				v1.Put("/management/ranking/settings", h.putRankingSettings)
+				v1.Post("/management/ranking/register/start", h.postRankingRegisterStart)
+				v1.Post("/management/ranking/register/complete", h.postRankingRegisterComplete)
+				v1.Delete("/management/ranking/register/pending", h.deleteRankingRegisterPending)
+				v1.Post("/management/ranking/sync", h.postRankingSync)
+				v1.Post("/management/ranking/withdraw", h.postRankingWithdraw)
+				v1.Post("/management/ranking/reset", h.postRankingReset)
 				v1.Get("/management/logs", h.managementLogs)
 				v1.Delete("/management/logs", h.clearManagementLogs)
 				v1.Get("/management/logs/status", h.managementLogsStatus)
@@ -366,6 +385,7 @@ func (h *Handler) routes() chi.Router {
 				v1.Get("/management/routing", h.getRouting)
 				v1.Patch("/management/routing", h.patchRouting)
 				v1.Get("/management/routing/models", h.getRoutingModels)
+				v1.Delete("/management/routing/session-affinity", h.deleteRoutingSessionAffinity)
 				v1.Get("/management/outbound-proxy", h.getOutboundProxy)
 				v1.Put("/management/outbound-proxy", h.putOutboundProxy)
 				v1.Get("/management/github-token", h.getGitHubToken)
@@ -1312,11 +1332,11 @@ func securityHeaders(next http.Handler) http.Handler {
 		// Console responses send Content-Security-Policy-Report-Only strictly for browser
 		// diagnostics, not as an enforced security boundary. External HTTP(S) images (such as
 		// published plugin logos and OpenUI source/brand marks) load directly from the browser
-		// under Referrer-Policy: no-referrer without an OMC outbound image proxy; Google Fonts
-		// hosts cover the optional CJK stylesheet (web/src/theme/cjkFont.ts) and faces from
-		// gstatic. Enforced CSP is set on isolated/portable surfaces instead: frame-src on the
-		// console/plugin shells, sandbox on uploaded assets, present_html frames, and exported HTML.
-		writer.Header().Set("Content-Security-Policy-Report-Only", "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: http: https:; connect-src 'self' blob: https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self' blob:; frame-ancestors 'self';")
+		// under Referrer-Policy: no-referrer without an OMC outbound image proxy. Fonts are the
+		// platform's own or served from this origin's font library. Enforced CSP is set on
+		// isolated/portable surfaces instead: frame-src on the console/plugin shells, sandbox
+		// on uploaded assets, present_html frames, and exported HTML.
+		writer.Header().Set("Content-Security-Policy-Report-Only", "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: http: https:; connect-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self';")
 		if request.TLS != nil || strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https") {
 			writer.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}

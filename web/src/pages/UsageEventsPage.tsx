@@ -115,8 +115,13 @@ export const UsageEventsPage: React.FC = () => {
     totalCount,
     gridTemplate,
     gridMinWidth,
+    gridGap,
+    gridPadInline,
     hiddenColumnsAttr,
     seamColumnsAttr,
+    resizeEdges,
+    resizeGrips,
+    isResizing,
     streamRef,
     hasCustomWidths,
     hasHiddenColumns,
@@ -506,9 +511,11 @@ export const UsageEventsPage: React.FC = () => {
     () =>
       ({
         '--req-grid-columns': gridTemplate,
+        '--req-grid-gap': `${gridGap}px`,
+        '--req-pad-inline': `${gridPadInline}px`,
         '--req-min-width': `${gridMinWidth}px`,
       }) as React.CSSProperties,
-    [gridMinWidth, gridTemplate],
+    [gridGap, gridMinWidth, gridPadInline, gridTemplate],
   );
 
   /**
@@ -653,7 +660,7 @@ export const UsageEventsPage: React.FC = () => {
                   }
                 />
                 <PopoverContent placement="bottomRight">
-                  <PopoverTitle className="m-0 mb-2 text-base font-semibold text-foreground">
+                  <PopoverTitle className="m-0 mb-2 text-body font-semibold text-foreground">
                     {t('events.ingest_status')}
                   </PopoverTitle>
                   <div className="request-ingest">
@@ -776,7 +783,7 @@ export const UsageEventsPage: React.FC = () => {
       <div className="request-stream-slot">
         <section
           ref={streamRef}
-          className={clsx('request-stream', isSelecting && 'is-selecting')}
+          className={clsx('request-stream', isSelecting && 'is-selecting', isResizing && 'is-resizing')}
           data-hidden-columns={hiddenColumnsAttr}
           data-seam-columns={seamColumnsAttr}
           aria-label={t('events.title')}
@@ -787,6 +794,8 @@ export const UsageEventsPage: React.FC = () => {
             <RequestStreamHeader
               columns={orderedColumns}
               colWidths={colWidths}
+              resizeEdges={resizeEdges}
+              resizeGrips={resizeGrips}
               handleResizeStart={handleResizeStart}
               handleResetColumn={handleResetColumn}
               handleResizeKeyDown={handleResizeKeyDown}

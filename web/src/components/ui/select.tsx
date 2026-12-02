@@ -3,19 +3,26 @@ import { Select as SelectPrimitive } from '@base-ui/react/select';
 import { Check, Loader2, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { DropdownCaret } from '@/components/ui/dropdown-caret';
+import { OVERLAY_Z } from '@/components/ui/overlay-z';
 import { LINE_SLOT_CLASS, lineSlotChildren } from '@/components/ui/line-slot';
 
 const SelectRoot = SelectPrimitive.Root;
 
 function SelectGroup({ className, ...props }: SelectPrimitive.Group.Props) {
-  return <SelectPrimitive.Group data-slot="select-group" className={cn('p-0.5', className)} {...props} />;
+  return (
+    <SelectPrimitive.Group
+      data-slot="select-group"
+      className={cn('flex flex-col gap-0.5 p-0.5', className)}
+      {...props}
+    />
+  );
 }
 
 function SelectGroupLabel({ className, ...props }: SelectPrimitive.GroupLabel.Props) {
   return (
     <SelectPrimitive.GroupLabel
       data-slot="select-group-label"
-      className={cn('px-2.5 py-1.5 text-xs font-medium text-muted-foreground select-none', className)}
+      className={cn('px-2.5 py-1.5 text-caption font-medium text-muted-foreground select-none', className)}
       {...props}
     />
   );
@@ -64,16 +71,17 @@ function SelectTrigger({
       data-status={status}
       disabled={disabled}
       className={cn(
-        'group/select inline-flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-md border-0 text-base text-foreground outline-none transition-[background-color,box-shadow,color] select-none',
+        'group/select inline-flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-md border-0 text-body text-foreground outline-none transition-[background-color,box-shadow,color] select-none',
         variant === 'borderless'
           ? 'bg-transparent shadow-none hover:enabled:bg-hover-inset focus-visible:not-data-[popup-open]:shadow-focus focus-visible:data-[popup-open]:shadow-field-focus'
           : 'bg-field shadow-well hover:enabled:not-data-[popup-open]:bg-field-hover hover:enabled:not-data-[popup-open]:shadow-field-hover focus-visible:not-data-[popup-open]:shadow-focus data-[popup-open]:shadow-field-focus',
         'disabled:cursor-not-allowed disabled:opacity-50',
         status === 'error' && 'shadow-field-invalid focus-visible:shadow-field-invalid-focus data-[popup-open]:shadow-field-invalid-focus',
-        status === 'warning' && 'shadow-[inset_0_0_0_1px_var(--warn)]',
-        size === 'sm' && 'h-7 pl-2.5 pr-2 text-md',
-        size === 'default' && 'h-8 pl-3 pr-2.5 text-base',
-        size === 'lg' && 'h-10 pl-3.5 pr-3 text-base',
+        status === 'warning'
+          && 'shadow-field-warning hover:enabled:not-data-[popup-open]:shadow-field-warning focus-visible:shadow-field-warning-focus focus-visible:not-data-[popup-open]:shadow-field-warning-focus data-[popup-open]:shadow-field-warning-focus',
+        size === 'sm' && 'h-7 pl-2.5 pr-2 text-body',
+        size === 'default' && 'h-8 pl-3 pr-2.5 text-body',
+        size === 'lg' && 'h-10 pl-3.5 pr-3 text-body',
         className,
       )}
       {...props}
@@ -148,7 +156,8 @@ function SelectContent({
         alignOffset={alignOffset}
         alignItemWithTrigger={alignItemWithTrigger}
         collisionPadding={12}
-        className="z-[1150] outline-none"
+        style={{ zIndex: OVERLAY_Z.select }}
+        className="outline-none"
       >
         <SelectPrimitive.Popup
           data-slot="select-content"
@@ -179,7 +188,7 @@ function SelectItem({ className, children, onClickCapture, ...props }: SelectPri
         onClickCapture?.(e);
       }}
       className={cn(
-        'relative flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-base text-foreground outline-none transition-colors select-none [@media(pointer:coarse)]:min-h-10',
+        'relative flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-body text-foreground outline-none transition-colors select-none [@media(pointer:coarse)]:min-h-10',
         'data-[highlighted]:bg-hover-inset data-[selected]:bg-selected data-[selected]:font-medium',
         'data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
         className,
@@ -264,6 +273,29 @@ export interface SimpleSelectProps<V extends SelectPrimitiveValue = string> {
   'data-testid'?: string;
 }
 
+type NormalizedSelectBlock<V extends SelectPrimitiveValue> =
+  | { kind: 'group'; label: React.ReactNode; options: readonly SelectOptionItem<V>[] }
+  | { kind: 'ungrouped'; options: SelectOptionItem<V>[] };
+
+function groupSelectEntries<V extends SelectPrimitiveValue>(
+  entries: readonly SelectEntry<V>[],
+): NormalizedSelectBlock<V>[] {
+  const blocks: NormalizedSelectBlock<V>[] = [];
+  for (const entry of entries) {
+    if (isOptionGroup(entry)) {
+      blocks.push({ kind: 'group', label: entry.label, options: entry.options });
+    } else {
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.kind === 'ungrouped') {
+        prev.options.push(entry);
+      } else {
+        blocks.push({ kind: 'ungrouped', options: [entry] });
+      }
+    }
+  }
+  return blocks;
+}
+
 function flattenEntries<V extends SelectPrimitiveValue>(
   entries: readonly SelectEntry<V>[],
 ): SelectOptionItem<V>[] {
@@ -317,6 +349,7 @@ function Select<V extends SelectPrimitiveValue = string>(rawProps: SimpleSelectP
     'data-testid': testId,
   } = rawProps;
 
+  const blocks = React.useMemo(() => groupSelectEntries(options), [options]);
   const flat = React.useMemo(() => flattenEntries(options), [options]);
   const optionMap = React.useMemo(() => {
     const map = new Map<V, SelectOptionItem<V>>();
@@ -367,6 +400,7 @@ function Select<V extends SelectPrimitiveValue = string>(rawProps: SimpleSelectP
       }}
     >
       <SelectTrigger
+        id={id}
         size={normalizeSize(size)}
         variant={variant}
         status={status}
@@ -395,18 +429,14 @@ function Select<V extends SelectPrimitiveValue = string>(rawProps: SimpleSelectP
       </SelectTrigger>
       <SelectContent matchTriggerWidth={popupMatchSelectWidth} className={popupClassName}>
         {flat.length === 0 ? (
-          <div className="px-3 py-4 text-center text-xs text-muted-foreground">{notFoundContent ?? '—'}</div>
+          <div className="px-3 py-4 text-center text-caption text-muted-foreground">{notFoundContent ?? '—'}</div>
         ) : (
-          options.map((entry, idx) =>
-            isOptionGroup(entry) ? (
-              <SelectGroup key={idx}>
-                <SelectGroupLabel>{entry.label}</SelectGroupLabel>
-                {entry.options.map(renderItem)}
-              </SelectGroup>
-            ) : (
-              renderItem(entry)
-            ),
-          )
+          blocks.map((block, idx) => (
+            <SelectGroup key={idx}>
+              {block.kind === 'group' ? <SelectGroupLabel>{block.label}</SelectGroupLabel> : null}
+              {block.options.map(renderItem)}
+            </SelectGroup>
+          ))
         )}
       </SelectContent>
     </SelectRoot>

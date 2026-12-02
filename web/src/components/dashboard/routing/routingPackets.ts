@@ -5,19 +5,21 @@ import type { UsageEvent } from '../../../types/usageEvents';
 
 /**
  * The routing map's travelling requests: a short stroke of light leaves the
- * model, passes through the gateway to the credential CPA picked, waits there
- * while that credential answers, and comes back - the sign-in showcase's pulse,
- * driven by real traffic. Every request sets out in the map's one light, and
- * what comes back is the verdict - green for an answer, red for a refusal. The
- * lanes themselves stay neutral: the colour belongs to what travels them, never
- * to the connection.
+ * client, reaches the model it named, travels on to the credential CPA picked,
+ * waits there while that credential answers, and comes back the way it went.
+ * A refused attempt returns to the model and sets out again for the next
+ * credential CPA tried. Every request sets out in the map's one light, and what
+ * comes back is the verdict - green for an answer, red for a refusal. The lanes
+ * themselves stay neutral: the colour belongs to what travels them, never to the
+ * connection. A verdict belongs to the credential alone: the model and client a
+ * request returns through only catch its light.
  *
  * Performance invariants:
  * - Node glow interpolation tracks active keyframes in memory rather than calling
- *   `getComputedStyle(element).opacity`, avoiding synchronous style recalculation on packet dock.
- * - SVG lane lengths (`path.getTotalLength()`) and dasharray strings are cached per path `d`
- *   attribute so steady-state 60fps animation frames perform zero SVG geometry layout queries and
- *   zero redundant attribute/dasharray writes.
+ *   `getComputedStyle(element).opacity` or `getAnimations()`, either of which would force a
+ *   style recalculation on every packet dock.
+ * - Lane lengths come from the cubic's own geometry (`cubicLengthOf`) and are cached with their
+ *   dasharray strings per path `d`, so frames make no SVG geometry queries and no redundant writes.
  */
 
 /** At most this many requests replay from one read; the rest are already counted on the rows. */
@@ -26,11 +28,11 @@ export const MAX_REPLAYED_ROUTES = 8;
 export const MAX_LIVE_PACKETS = 16;
 /** The gap between two requests of one read, so a burst reads as a sequence without lagging it. */
 const ROUTE_STAGGER_MS = 70;
-/** A hop from a model to the gateway, or back. */
+/** A hop from a client to its model, or back. */
 const LANE_HOP_MS = Math.round(MOTION_ROUTE.duration * 0.85);
-/** A hop from the gateway to a credential, or back. */
+/** A hop from a model to a credential, or back. */
 const EDGE_HOP_MS = MOTION_ROUTE.duration;
-/** A refused request returns to the gateway quicker than an answer: nothing is carried back. */
+/** A refused request returns to the model quicker than an answer: nothing is carried back. */
 const REFUSAL_HOP_MS = Math.round(MOTION_ROUTE.duration * 0.75);
 /** How long a refusal shows at the credential before the request moves on. */
 const REFUSAL_PAUSE_MS = 180;
@@ -42,9 +44,11 @@ export function holdFor(latencyMs: number): number {
   return Math.round(Math.min(480, Math.max(120, latencyMs / 20)));
 }
 
-/** What a replay reads of a request: the live map passes its `RoutingRoute`s, the sign-in
- * showcase a scripted few. */
+/**
+ * What a replay reads of a request (a `RoutingRoute`). `clientId` is the card a request leaves from and `modelId` the one it passes.
+ */
 export interface PacketRoute {
+  clientId: string;
   modelId: string;
   attempts: ReadonlyArray<{ targetId: string; event: Pick<UsageEvent, 'latency_ms' | 'failed'> }>;
 }
@@ -58,28 +62,20 @@ export interface PacketStage {
   /** A tile's light: the wash across it and the edge that brightens. */
   wash: (key: string) => HTMLElement | null;
   halo: (key: string) => HTMLElement | null;
-  /** The gateway node, marked busy while any request is on the map. */
-  gateway: () => HTMLElement | null;
+  /** The lane a hop travels: from a request's client to its model, and from the model to a credential. */
+  lane: (route: PacketRoute) => string;
+  edge: (route: PacketRoute, targetId: string) => string;
+  /** A request docked at a node: the map lets that node's card breathe. */
+  onArrive?: (key: string) => void;
   classNames: {
     packet: string;
     packetHead: string;
     packetTail: string;
-    gatewayBusy: string;
     washRequest: string;
     washSuccess: string;
     washFailure: string;
   };
 }
-
-export function laneKey(modelId: string): string {
-  return `in:${modelId}`;
-}
-
-export function edgeKey(targetId: string): string {
-  return `out:${targetId}`;
-}
-
-export const GATEWAY_NODE = 'gateway';
 
 function easeInOutQuad(progress: number): number {
   return progress < 0.5 ? 2 * progress ** 2 : 1 - (-2 * progress + 2) ** 2 / 2;
@@ -111,6 +107,8 @@ interface GlowTrack {
   startedAt: number;
   from: number;
   peak: number;
+  /** The glow running on the element, cancelled when the next one starts. */
+  animation?: Animation;
 }
 
 interface PathGeometryCache {
@@ -137,6 +135,31 @@ function currentGlowOpacity(track: GlowTrack | undefined, now: number): number {
   return track.peak * (1 - decayT);
 }
 
+const CUBIC_PATH = /^M\s*(-?[\d.]+)[\s,]+(-?[\d.]+)\s*C\s*(-?[\d.]+)[\s,]+(-?[\d.]+)[\s,]+(-?[\d.]+)[\s,]+(-?[\d.]+)[\s,]+(-?[\d.]+)[\s,]+(-?[\d.]+)\s*$/;
+// Five-point Gauss-Legendre nodes and weights on [0, 1].
+const GAUSS_T = [0.0469100770, 0.2307653449, 0.5, 0.7692346551, 0.9530899230];
+const GAUSS_W = [0.1184634425, 0.2393143352, 0.2844444444, 0.2393143352, 0.1184634425];
+
+/**
+ * The length of a lane drawn as one cubic Bezier ("M x y C x1 y1 x2 y2 x y"), by quadrature; any
+ * other shape returns undefined and is measured by the browser. A lane that bends with a breathing
+ * card changes every frame, and the browser's `getTotalLength` is far too slow to call that often.
+ */
+export function cubicLengthOf(d: string): number | undefined {
+  const match = CUBIC_PATH.exec(d);
+  if (!match) return undefined;
+  const [x0, y0, x1, y1, x2, y2, x3, y3] = match.slice(1).map(Number);
+  let length = 0;
+  for (let index = 0; index < GAUSS_T.length; index++) {
+    const t = GAUSS_T[index];
+    const u = 1 - t;
+    const dx = 3 * u * u * (x1 - x0) + 6 * u * t * (x2 - x1) + 3 * t * t * (x3 - x2);
+    const dy = 3 * u * u * (y1 - y0) + 6 * u * t * (y2 - y1) + 3 * t * t * (y3 - y2);
+    length += GAUSS_W[index] * Math.hypot(dx, dy);
+  }
+  return length;
+}
+
 export function createPacketPlayer(stage: PacketStage) {
   const flights = new Set<Flight>();
   const animations = new Set<Animation>();
@@ -161,26 +184,28 @@ export function createPacketPlayer(stage: PacketStage) {
     waits.set(timer, resolve);
   });
 
-  const setBusy = () => stage.gateway()?.classList.toggle(stage.classNames.gatewayBusy, inFlight > 0 && !isDisposed);
-
   const glow = (element: HTMLElement, peak: number) => {
     if (typeof element.animate !== 'function') return;
     const now = performance.now();
-    const from = currentGlowOpacity(glowTracks.get(element), now);
+    const previous = glowTracks.get(element);
+    const from = currentGlowOpacity(previous, now);
     const targetPeak = Math.max(from, peak);
-    glowTracks.set(element, { startedAt: now, from, peak: targetPeak });
-    for (const running of element.getAnimations()) running.cancel();
-    void track(element.animate(
+    // The previous glow is known, so it is cancelled directly: `getAnimations()` would flush style.
+    previous?.animation?.cancel();
+    const animation = element.animate(
       [
         { opacity: from, easing: MOTION_ROUTE_LAND.easing },
         { opacity: targetPeak, offset: 1 / 6, easing: MOTION_ROUTE_GLOW.easing },
         { opacity: 0 },
       ],
       { duration: MOTION_ROUTE_GLOW.duration },
-    ));
+    );
+    glowTracks.set(element, { startedAt: now, from, peak: targetPeak, animation });
+    void track(animation);
   };
 
   const acknowledge = (key: string, tone: PacketTone, isWashed = true) => {
+    stage.onArrive?.(key);
     const halo = stage.halo(key);
     if (halo) glow(halo, 0.85);
     const wash = stage.wash(key);
@@ -195,10 +220,10 @@ export function createPacketPlayer(stage: PacketStage) {
 
   const measurePath = (path: SVGPathElement): PathGeometryCache | null => {
     const d = path.getAttribute('d') ?? '';
-    if (!d || typeof path.getTotalLength !== 'function') return null;
+    if (!d) return null;
     const cached = pathGeometry.get(path);
     if (cached && cached.d === d) return cached;
-    const length = path.getTotalLength();
+    const length = cubicLengthOf(d) ?? (typeof path.getTotalLength === 'function' ? path.getTotalLength() : 0);
     if (!(length > 0)) return null;
     const gap = (length + 2 * TAIL_PX).toFixed(1);
     const entry: PathGeometryCache = {
@@ -284,16 +309,18 @@ export function createPacketPlayer(stage: PacketStage) {
     const packet = launch();
     if (!packet) return;
     inFlight++;
-    setBusy();
+    // The packet carries the verdict's colour home; the cards it passes on the way only catch its light.
+    const origin = route.clientId;
+    const hub = route.modelId;
     try {
-      const home = laneKey(route.modelId);
-      acknowledge(route.modelId, 'request');
+      const home = stage.lane(route);
+      acknowledge(origin, 'request');
       if (!(await fly(trip, packet, home, REQUEST_COLOR, false, LANE_HOP_MS))) return;
-      acknowledge(GATEWAY_NODE, 'request');
+      acknowledge(hub, 'request');
 
       for (let index = 0; index < route.attempts.length; index++) {
         const attempt = route.attempts[index];
-        const edge = edgeKey(attempt.targetId);
+        const edge = stage.edge(route, attempt.targetId);
         if (!(await fly(trip, packet, edge, REQUEST_COLOR, false, EDGE_HOP_MS))) return;
         acknowledge(attempt.targetId, 'request', false);
         await wait(holdFor(attempt.event.latency_ms));
@@ -305,7 +332,7 @@ export function createPacketPlayer(stage: PacketStage) {
           if (!isCurrent(trip)) return;
           if (!isLast) {
             if (!(await fly(trip, packet, edge, VERDICT_COLORS.failure, true, REFUSAL_HOP_MS))) return;
-            acknowledge(GATEWAY_NODE, 'failure');
+            acknowledge(hub, 'request');
             continue;
           }
         } else {
@@ -313,14 +340,13 @@ export function createPacketPlayer(stage: PacketStage) {
         }
         const tone = attempt.event.failed ? 'failure' : 'success';
         if (!(await fly(trip, packet, edge, VERDICT_COLORS[tone], true, EDGE_HOP_MS))) return;
-        acknowledge(GATEWAY_NODE, tone);
+        acknowledge(hub, 'request');
         if (!(await fly(trip, packet, home, VERDICT_COLORS[tone], true, LANE_HOP_MS))) return;
-        acknowledge(route.modelId, tone);
+        acknowledge(origin, 'request');
         break;
       }
     } finally {
       inFlight--;
-      setBusy();
       land(packet);
     }
   };
@@ -342,7 +368,6 @@ export function createPacketPlayer(stage: PacketStage) {
     animations.clear();
     for (const packet of packets) packet.holder.remove();
     packets.clear();
-    stage.gateway()?.classList.remove(stage.classNames.gatewayBusy);
   };
   const isPageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
   const onVisibilityChange = () => {
@@ -356,7 +381,11 @@ export function createPacketPlayer(stage: PacketStage) {
   return {
     play(routes: readonly PacketRoute[]) {
       if (isDisposed || isPageHidden() || isMotionReduced()) return;
-      routes.slice(-MAX_REPLAYED_ROUTES).forEach((route, index) => {
+      // Only a request whose every lane is drawn can make its trip, so the limit counts those alone.
+      const playable = routes.filter((route) =>
+        stage.path(stage.lane(route))
+        && route.attempts.every((attempt) => stage.path(stage.edge(route, attempt.targetId))));
+      playable.slice(-MAX_REPLAYED_ROUTES).forEach((route, index) => {
         const timer = setTimeout(() => {
           timers.delete(timer);
           if (isDisposed || isPageHidden() || isMotionReduced() || inFlight >= MAX_LIVE_PACKETS) return;

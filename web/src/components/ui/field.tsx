@@ -5,6 +5,7 @@ export interface FieldProps extends Omit<React.ComponentProps<'div'>, 'title'> {
   label?: React.ReactNode;
   htmlFor?: string;
   required?: boolean;
+  disabled?: boolean;
   extra?: React.ReactNode;
   error?: React.ReactNode;
 }
@@ -13,6 +14,7 @@ export function Field({
   label,
   htmlFor,
   required,
+  disabled,
   extra,
   error,
   className,
@@ -20,11 +22,17 @@ export function Field({
   ...props
 }: FieldProps) {
   return (
-    <div data-slot="field" className={cn('mb-4 flex flex-col gap-1.5', className)} {...props}>
+    <div
+      data-slot="field"
+      data-invalid={error ? '' : undefined}
+      data-disabled={disabled ? '' : undefined}
+      className={cn('group/field mb-4 flex flex-col gap-1.5', className)}
+      {...props}
+    >
       {label !== undefined && label !== null ? (
         <label
           htmlFor={htmlFor}
-          className="inline-flex items-center gap-1 text-xs font-medium text-foreground select-none"
+          className="inline-flex items-center gap-1 text-caption font-medium text-foreground select-none group-data-[disabled]/field:cursor-not-allowed group-data-[disabled]/field:opacity-50"
         >
           {required ? (
             <span className="text-[var(--danger)]" aria-hidden="true">
@@ -36,11 +44,11 @@ export function Field({
       ) : null}
       {children}
       {error ? (
-        <div role="alert" className="text-xs text-[var(--danger)]">
+        <div role="alert" className="text-caption text-[var(--danger)]">
           {error}
         </div>
       ) : extra ? (
-        <div className="text-xs text-muted-foreground">{extra}</div>
+        <div className="text-caption text-muted-foreground">{extra}</div>
       ) : null}
     </div>
   );

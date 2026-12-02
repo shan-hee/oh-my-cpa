@@ -1,7 +1,9 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createMemoryRouter, RouterProvider, useRouteError } from 'react-router-dom';
+import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime, type ThreadMessageLike } from '@assistant-ui/react';
 import { DeferredMount } from '../src/components/common/DeferredMount';
 import { AuthGate } from '../src/components/common/AuthGate';
 import { RouteErrorPage } from '../src/components/common/RouteErrorPage';
@@ -28,22 +30,38 @@ import { ResponsiveSegmented } from '../src/components/common/ResponsiveSegmente
 import { SearchInput } from '../src/components/common/SearchInput';
 import { SectionHeading } from '../src/components/common/SectionHeading';
 import { SelectionBar } from '../src/components/common/SelectionBar';
+import { Switch } from '../src/components/common/Switch';
 import { EffortTag, Tag, ToggleTag } from '../src/components/common/Tag';
 import { PageHeader } from '../src/components/common/PageHeader';
 import { SummaryStrip } from '../src/components/common/SummaryStrip';
 import { MaskedText } from '../src/components/common/MaskedText';
 import { MarkArtwork } from '../src/components/common/MarkArtwork';
 import { RemoteImage } from '../src/components/common/RemoteImage';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuLinkItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '../src/components/ui/dropdown-menu';
 import { Select } from '../src/components/ui/select';
 import { Tabs } from '../src/components/ui/tabs';
 import { Combobox } from '../src/components/ui/combobox';
 import { AutoComplete } from '../src/components/ui/autocomplete';
+import { Sheet, SheetBody, SheetContent, SheetTitle } from '../src/components/ui/sheet';
 import { DataTable } from '../src/components/ui/table';
+import { AgentUserMessage } from '../src/pages/agent/AgentMessage';
 import { I18nProvider, useI18n, useT, type MessageKey } from '../src/i18n';
 import { ThemeProvider } from '../src/theme/ThemeContext';
 import { DashboardTrendChart } from '../src/charts/DashboardTrendChart';
+import { RollingNumber, RollingNumberGroup } from '../src/components/dashboard/RollingNumber';
 import { formatCacheRate } from '../src/theme/cacheScale';
 import { RoutingPanel } from '../src/components/dashboard/routing/RoutingPanel';
+import { createPacketPlayer, type PacketRoute } from '../src/components/dashboard/routing/routingPackets';
+import type { UsageEvent } from '../src/types/usageEvents';
 import { LoadingRegion, Placeholder } from '../src/components/common/Placeholder';
 import { PAGE_SKELETON_REGISTRY, RouteSkeleton, type RouteLoadingBody } from '../src/components/common/PageLoading';
 import { ShellLoading } from '../src/components/common/ShellLoading';
@@ -302,6 +320,34 @@ describe('NumberInput', () => {
 
     expect(wheelOver(input, -100)).toBe(true);
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('forwards object and callback refs directly to the underlying spinbutton input', () => {
+    const objectRef = React.createRef<HTMLInputElement>();
+    const { unmount } = render(<NumberInput ref={objectRef} value={7} />);
+    const spinbutton = screen.getByRole('spinbutton');
+    expect(objectRef.current).toBe(spinbutton);
+
+    act(() => objectRef.current?.focus());
+    expect(document.activeElement).toBe(spinbutton);
+    unmount();
+
+    const seen: Array<HTMLInputElement | null> = [];
+    const cleanedUp = vi.fn();
+    const stringView = render(
+      <NumberInput<string>
+        stringMode
+        value="1.25"
+        onChange={() => undefined}
+        ref={(node) => {
+          seen.push(node);
+          return cleanedUp;
+        }}
+      />,
+    );
+    expect(seen).toEqual([screen.getByRole('spinbutton')]);
+    stringView.unmount();
+    expect(cleanedUp).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -853,6 +899,43 @@ describe('AuthGate mobile session continuity', () => {
       clearReloadRecoveryState();
     }
   });
+
+  it('keeps the sign-in rejection notice when a background request returns 401 while already unauthenticated', async () => {
+    clearReloadRecoveryState();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const jsonResponse = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+    try {
+      fetchSpy.mockResolvedValueOnce(jsonResponse({ authenticated: false }, 200));
+      const view = renderWithOmc(
+        <ThemeProvider>
+          <AuthGate>
+            <div data-testid="protected-console">Console ready</div>
+          </AuthGate>
+        </ThemeProvider>,
+      );
+
+      const keyInput = await screen.findByLabelText('Management key');
+      fetchSpy.mockResolvedValueOnce(jsonResponse({ error: 'Invalid management key' }, 401));
+      fireEvent.change(keyInput, { target: { value: 'wrong-key' } });
+      fireEvent.submit(keyInput.closest('form')!);
+
+      await waitFor(() => {
+        expect(view.container.querySelector('.auth-alert')).not.toBeNull();
+      });
+
+      // Simulate a late unauthenticated 401 (e.g. from a retried preference read) arriving after sign-in failed.
+      fetchSpy.mockResolvedValueOnce(jsonResponse({ error: 'authentication required' }, 401));
+      await expect(api.getPreferences()).rejects.toThrow();
+
+      expect(view.container.querySelector('.auth-alert')?.textContent).toContain('Invalid management key');
+      view.unmount();
+    } finally {
+      fetchSpy.mockRestore();
+      clearReloadRecoveryState();
+    }
+  });
 });
 
 describe('SummaryStrip', () => {
@@ -1093,6 +1176,178 @@ describe('Base UI Select, Tabs, Combobox & AutoComplete contracts', () => {
     expect(trigger.textContent).toContain('All protocols');
   });
 
+  it('wraps ungrouped and mixed Select options inside SelectGroup in input order without breaking selection', async () => {
+    const onUngroupedChange = vi.fn();
+    const ungroupedView = renderWithOmc(
+      <Select
+        aria-label="Simple scope"
+        placeholder="Pick one"
+        onChange={onUngroupedChange}
+        options={[
+          { value: 'alpha', label: 'Alpha' },
+          { value: 'beta', label: 'Beta' },
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Simple scope' }));
+    const simpleList = await waitFor(() => {
+      const list = document.querySelector<HTMLElement>('[data-slot="select-list"]');
+      expect(list).not.toBeNull();
+      return list!;
+    });
+    expect(simpleList.querySelectorAll(':scope > [data-slot="select-item"]')).toHaveLength(0);
+    const simpleGroups = simpleList.querySelectorAll<HTMLElement>(':scope > [data-slot="select-group"]');
+    expect(simpleGroups).toHaveLength(1);
+    expect(simpleGroups[0].querySelector('[data-slot="select-group-label"]')).toBeNull();
+    expect(
+      Array.from(simpleGroups[0].querySelectorAll('[role="option"]')).map((node) => node.textContent?.trim()),
+    ).toEqual(['Alpha', 'Beta']);
+
+    fireEvent.click(screen.getByRole('option', { name: 'Beta' }));
+    expect(onUngroupedChange).toHaveBeenCalledWith('beta', { value: 'beta', label: 'Beta' });
+    ungroupedView.unmount();
+
+    const onMixedChange = vi.fn();
+    renderWithOmc(
+      <Select
+        aria-label="Mixed scope"
+        placeholder="Pick mixed"
+        onChange={onMixedChange}
+        options={[
+          { value: 'auto', label: 'Auto' },
+          { value: 'fast', label: 'Fast' },
+          {
+            label: 'Providers',
+            options: [
+              { value: 'openai', label: 'OpenAI' },
+              { value: 'claude', label: 'Claude' },
+            ],
+          },
+          { value: 'custom', label: 'Custom' },
+          {
+            label: 'Fallback',
+            options: [{ value: 'local', label: 'Local' }],
+          },
+        ]}
+      />,
+    );
+
+    const mixedTrigger = screen.getByRole('combobox', { name: 'Mixed scope' });
+    fireEvent.click(mixedTrigger);
+    const mixedList = await waitFor(() => {
+      const list = document.querySelector<HTMLElement>('[data-slot="select-list"]');
+      expect(list).not.toBeNull();
+      return list!;
+    });
+    expect(mixedList.querySelectorAll(':scope > [data-slot="select-item"]')).toHaveLength(0);
+    const mixedGroups = Array.from(mixedList.querySelectorAll<HTMLElement>(':scope > [data-slot="select-group"]'));
+    expect(mixedGroups).toHaveLength(4);
+
+    const groupSummary = mixedGroups.map((group) => {
+      const label = group.querySelector<HTMLElement>('[data-slot="select-group-label"]');
+      return {
+        label: label?.textContent?.trim() ?? null,
+        labelledByMatches: label ? group.getAttribute('aria-labelledby') === label.id : group.getAttribute('aria-labelledby') === null,
+        options: Array.from(group.querySelectorAll('[role="option"]')).map((node) => node.textContent?.trim()),
+      };
+    });
+    expect(groupSummary).toEqual([
+      { label: null, labelledByMatches: true, options: ['Auto', 'Fast'] },
+      { label: 'Providers', labelledByMatches: true, options: ['OpenAI', 'Claude'] },
+      { label: null, labelledByMatches: true, options: ['Custom'] },
+      { label: 'Fallback', labelledByMatches: true, options: ['Local'] },
+    ]);
+
+    fireEvent.click(screen.getByRole('option', { name: 'Custom' }));
+    expect(onMixedChange).toHaveBeenCalledWith('custom', { value: 'custom', label: 'Custom' });
+    expect(mixedTrigger.textContent).toContain('Custom');
+  });
+
+  it('renders DropdownMenuGroup, DropdownMenuLabel, and DropdownMenuLinkItem with expected slots and semantics', async () => {
+    const onLinkClick = vi.fn((event: React.MouseEvent<HTMLAnchorElement>) => {
+      event.preventDefault();
+    });
+    const onStayOpenClick = vi.fn((event: React.MouseEvent<HTMLAnchorElement>) => {
+      event.preventDefault();
+    });
+    const onOpenChange = vi.fn();
+
+    renderWithOmc(
+      <DropdownMenu onOpenChange={onOpenChange}>
+        <DropdownMenuTrigger render={<button type="button">Row actions</button>} />
+        <DropdownMenuContent>
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Resources</DropdownMenuLabel>
+            <DropdownMenuItem>Edit</DropdownMenuItem>
+            <DropdownMenuLinkItem
+              href="https://example.com/docs"
+              target="_blank"
+              rel="noopener noreferrer"
+              icon={<span data-testid="docs-icon">icon</span>}
+              onClick={onLinkClick}
+            >
+              Documentation
+            </DropdownMenuLinkItem>
+            <DropdownMenuLinkItem
+              href="https://example.com/status"
+              target="_blank"
+              rel="noopener noreferrer"
+              closeOnClick={false}
+              onClick={onStayOpenClick}
+            >
+              Status page
+            </DropdownMenuLinkItem>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Danger</DropdownMenuLabel>
+            <DropdownMenuItem danger>Delete</DropdownMenuItem>
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Row actions' });
+    fireEvent.click(trigger);
+
+    const content = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-content"]');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+
+    const groups = Array.from(content.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-group"]'));
+    expect(groups).toHaveLength(2);
+    for (const [index, expectedLabel] of ['Resources', 'Danger'].entries()) {
+      const group = groups[index]!;
+      const label = group.querySelector<HTMLElement>('[data-slot="dropdown-menu-label"]');
+      expect(group.getAttribute('role')).toBe('group');
+      expect(label).not.toBeNull();
+      expect(label?.textContent?.trim()).toBe(expectedLabel);
+      expect(label?.id).toBeTruthy();
+      expect(group.getAttribute('aria-labelledby')).toBe(label?.id);
+    }
+
+    const docsLink = screen.getByRole('menuitem', { name: 'Documentation' });
+    expect(docsLink.tagName.toLowerCase()).toBe('a');
+    expect(docsLink.getAttribute('data-slot')).toBe('dropdown-menu-link-item');
+    expect(docsLink.getAttribute('href')).toBe('https://example.com/docs');
+    expect(docsLink.getAttribute('target')).toBe('_blank');
+    expect(docsLink.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(docsLink.querySelector('[data-testid="docs-icon"]')).not.toBeNull();
+
+    // closeOnClick={false} keeps the menu open when clicked.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Status page' }));
+    expect(onStayOpenClick).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-slot="dropdown-menu-content"]')).not.toBeNull();
+
+    // Default closeOnClick={true} closes the menu after clicking a link item.
+    fireEvent.click(docsLink);
+    expect(onLinkClick).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('retains visited Tabs panel state when destroyOnHidden is false and discards it when true', () => {
     function CounterPanel({ label }: { label: string }) {
       const [count, setCount] = React.useState(0);
@@ -1265,6 +1520,10 @@ describe('Base UI Select, Tabs, Combobox & AutoComplete contracts', () => {
       confirmModal({ title: 'Confirm action' });
     });
 
+    const confirmAlert = screen.getByRole('alertdialog', { name: 'Confirm action' });
+    expect(confirmAlert.getAttribute('data-slot')).toBe('alert-dialog-content');
+    expect(screen.queryByRole('dialog', { name: 'Confirm action' })).toBeNull();
+
     // Escape closes ConfirmDialogHost (1081) without closing either modal or the drawer.
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(document.querySelector('[data-slot="alert-dialog-content"][data-open]')).toBeNull();
@@ -1283,6 +1542,109 @@ describe('Base UI Select, Tabs, Combobox & AutoComplete contracts', () => {
     expect(document.querySelector('[data-slot="dialog-content"][data-open]')).toBeNull();
     expect(document.querySelector('[data-slot="sheet-content"][data-open]')).not.toBeNull();
     act(() => setDrawerOpen(false));
+  });
+
+  it('positions AppModal close with the absolute class without inline style, and forwards SheetContent ref with SheetTitle naming', () => {
+    installOmcApi();
+    const objectRef = React.createRef<HTMLDivElement>();
+    const callbackNodes: Array<HTMLDivElement | null> = [];
+    const callbackCleanup = vi.fn();
+
+    const modalSurface = renderWithOmc(
+      <AppModal open title="Inspect modal" onCancel={vi.fn()}>
+        modal body
+      </AppModal>,
+    );
+    const closeButton = screen.getByRole('button', { name: 'Close' });
+    expect(closeButton.classList.contains('absolute')).toBe(true);
+    expect(closeButton.classList.contains('position-absolute')).toBe(false);
+    expect(closeButton.style.position).toBe('');
+    modalSurface.unmount();
+
+    const objectSheetSurface = renderWithOmc(
+      <Sheet open>
+        <SheetContent ref={objectRef} side="right" destroyOnHidden>
+          <SheetTitle className="sr-only">Sheet controls</SheetTitle>
+          <SheetBody>sheet body</SheetBody>
+        </SheetContent>
+      </Sheet>,
+    );
+    const dialogByTitle = screen.getByRole('dialog', { name: 'Sheet controls' });
+    expect(objectRef.current).toBe(dialogByTitle);
+    expect(objectRef.current?.getAttribute('data-slot')).toBe('sheet-content');
+    const sheetTitleId = dialogByTitle.getAttribute('aria-labelledby');
+    expect(sheetTitleId).toBeTruthy();
+    expect(document.getElementById(sheetTitleId!)?.classList.contains('sr-only')).toBe(true);
+    objectSheetSurface.unmount();
+    expect(objectRef.current).toBeNull();
+
+    const callbackSheetSurface = renderWithOmc(
+      <Sheet open>
+        <SheetContent
+          ref={(node) => {
+            callbackNodes.push(node);
+            return callbackCleanup;
+          }}
+          side="left"
+          destroyOnHidden
+        >
+          <SheetTitle className="sr-only">Callback sheet</SheetTitle>
+          <SheetBody>callback body</SheetBody>
+        </SheetContent>
+      </Sheet>,
+    );
+    expect(callbackNodes).toHaveLength(1);
+    expect(callbackNodes[0]).toBe(screen.getByRole('dialog', { name: 'Callback sheet' }));
+    callbackSheetSurface.unmount();
+    expect(callbackCleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the AgentUserMessage image lightbox via sr-only DialogTitle without redundant aria-label', () => {
+    installOmcApi();
+    const messages: readonly ThreadMessageLike[] = [
+      {
+        id: 'u-1',
+        role: 'user',
+        content: [],
+        metadata: {
+          custom: {
+            images: [
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+            ],
+          },
+        },
+      },
+    ];
+    const MessageHost = () => {
+      const runtime = useExternalStoreRuntime({
+        messages,
+        convertMessage: (message) => message,
+        onNew: async () => undefined,
+      });
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ThreadPrimitive.Root>
+            <ThreadPrimitive.Messages components={{ UserMessage: AgentUserMessage, AssistantMessage: () => null }} />
+          </ThreadPrimitive.Root>
+        </AssistantRuntimeProvider>
+      );
+    };
+
+    renderWithOmc(<MessageHost />);
+    fireEvent.click(screen.getByRole('button', { name: 'Image 1' }));
+
+    const lightbox = screen.getByRole('dialog', { name: 'Image 1' });
+    expect(lightbox.getAttribute('aria-label')).toBeNull();
+    const titleId = lightbox.getAttribute('aria-labelledby');
+    expect(titleId).toBeTruthy();
+    const titleEl = document.getElementById(titleId!);
+    expect(titleEl?.classList.contains('sr-only')).toBe(true);
+    expect(titleEl?.textContent).toBe('Image 1');
+
+    fireEvent.keyDown(lightbox, { key: 'ArrowRight' });
+    expect(screen.getByRole('dialog', { name: 'Image 2' })).toBe(lightbox);
+    expect(titleEl?.textContent).toBe('Image 2');
   });
 
   it('keeps sheet centering insets on AppModal until its exit transition completes on outside press', async () => {
@@ -1370,12 +1732,12 @@ describe('Base UI Select, Tabs, Combobox & AutoComplete contracts', () => {
   });
 });
 
-describe('RoutingPanel loading topology', () => {
+describe('RoutingPanel', () => {
   it('renders the topology skeleton inside RoutingPanel while initial routing data is pending and swaps to the live map on resolve', async () => {
     const api = installOmcApi();
     const held = api.hold('GET', '/usage/routing');
 
-    renderWithOmc(<ThemeProvider><RoutingPanel /></ThemeProvider>);
+    renderWithOmc(<ThemeProvider><RoutingPanel /></ThemeProvider>, { route: '/' });
 
     const panel = screen.getByTestId('dashboard-routing');
     const skeleton = screen.getByTestId('routing-skeleton');
@@ -1394,8 +1756,218 @@ describe('RoutingPanel loading topology', () => {
 
     await waitFor(() => {
       expect(screen.queryByTestId('routing-skeleton')).toBeNull();
-      expect(screen.getByTestId('routing-map')).toBeTruthy();
+      expect(screen.getByTestId('routing-empty')).toBeTruthy();
     });
+  });
+
+  it('plays each request a later read brings along the lanes it took, nothing on the first read, and states a refusal only where it happened', async () => {
+    const api = installOmcApi();
+    const asOf = Date.now();
+    const record = (id: number, client: string, auth: string, fields: Record<string, unknown> = {}) => ({
+      id, event_key: `e${id}`, timestamp_ms: asOf - 2_000 + id, latency_ms: 100, provider: 'codex', auth_index: auth,
+      model: 'gpt-5', client_agent: client, failed: false, generate: true, tokens: {}, has_request_log: false, ...fields,
+    });
+    const reads = [
+      { records: [record(2, 'claude-code', 'auth-2', { failed: true, fail_status_code: 500 }), record(1, 'codex-cli', 'auth-1')] },
+      { records: [record(3, 'codex-cli', 'auth-1')] },
+    ];
+    api.on('GET', '/usage/routing', () => json({
+      as_of_ms: Date.now(), window_ms: 60_000, cooldowns: [], has_more: false, ...(reads.shift() ?? { records: [] }),
+    }));
+    // jsdom lays nothing out: give the plane a width and lanes a length, so the layout places the
+    // nodes and a request travels its lanes for real hops instead of landing on the first frame.
+    const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ left: 0, right: 1200, top: 0, bottom: 300, width: 1200, height: 300, x: 0, y: 0, toJSON() {} }) as DOMRect,
+    );
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{ target, contentRect: { width: 1200, height: 300 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    Object.defineProperty(SVGElement.prototype, 'getTotalLength', { configurable: true, value: () => 100 });
+    onTestFinished(() => {
+      box.mockRestore();
+      delete (SVGElement.prototype as { getTotalLength?: unknown }).getTotalLength;
+    });
+
+    const { client } = renderWithOmc(<ThemeProvider><RoutingPanel /></ThemeProvider>, { route: '/' });
+    const map = await screen.findByTestId('routing-map');
+    await waitFor(() => expect(map.querySelectorAll('[data-node]')).toHaveLength(5));
+    expect(map.querySelectorAll('[data-testid="routing-lane"]')).toHaveLength(4);
+    expect(map.querySelector('[data-testid="routing-lane"]')?.getAttribute('d')).toMatch(/^M .* C /);
+    expect(screen.queryByRole('button')).toBeNull();
+
+    // The refused attempt is stated on the credential that refused it, not on its client or model.
+    const failures = [...map.querySelectorAll('[data-node]')].filter((node) => node.textContent?.includes('failed'));
+    expect(failures.map((node) => node.getAttribute('data-node'))).toEqual(['auth:auth-2']);
+
+    // Nothing travels on the first read: it is the minute so far, not the moment it ran.
+    const packets = () => map.querySelectorAll('[data-testid="routing-packets"] g').length;
+    expect(packets()).toBe(0);
+
+    // The live stream's signal re-reads the window; the record it brings is what the map plays.
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ['usage-routing'] });
+    });
+    await waitFor(() => expect(packets()).toBe(1));
+    expect(screen.getByTestId('routing-rate').textContent).toContain('3');
+
+  });
+
+  it('washes a verdict on the credential alone, and plays only requests whose every lane is drawn', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const nodes = ['client:a', 'model:m', 'auth:k'];
+    const washes = new Map(nodes.map((id) => [id, document.createElement('span')]));
+    const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    const pathOf = (d: string) => {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      return path;
+    };
+    const lanes = new Map([['a>m', pathOf('M 0 0 C 50 0, 50 40, 100 40')], ['m>k', pathOf('M 100 40 C 150 40, 150 0, 200 0')]]);
+    const player = createPacketPlayer({
+      layer: () => layer,
+      path: (key) => lanes.get(key) ?? null,
+      wash: (key) => washes.get(key) ?? null,
+      halo: () => null,
+      lane: (route) => `${route.clientId === 'client:a' ? 'a' : 'x'}>m`,
+      edge: () => 'm>k',
+      classNames: { packet: 'p', packetHead: 'h', packetTail: 't', washRequest: 'wr', washSuccess: 'ws', washFailure: 'wf' },
+    });
+    onTestFinished(() => player.dispose());
+    const event = { id: 1, latency_ms: 100, failed: false } as UsageEvent;
+    const route = (clientId: string) => ({ key: clientId, clientId, modelId: 'model:m', attempts: [{ event, targetId: 'auth:k' }] }) as unknown as PacketRoute;
+
+    // Eight requests from a client that is not drawn would fill the replay limit; the one that can
+    // make its trip still plays.
+    player.play([route('client:a'), ...Array.from({ length: 8 }, (_, index) => route(`client:hidden-${index}`))]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(washes.get('auth:k')?.dataset.tone).toBe('success');
+    expect(washes.get('model:m')?.dataset.tone).toBe('request');
+    expect(washes.get('client:a')?.dataset.tone).toBe('request');
+  });
+
+  it('keeps a phone card\'s name and state one focus away when the card is its mark alone', async () => {
+    const api = installOmcApi();
+    const asOf = Date.now();
+    api.on('GET', '/usage/routing', () => json({
+      as_of_ms: Date.now(), window_ms: 60_000, cooldowns: [], has_more: false,
+      records: [{
+        id: 1, event_key: 'e1', timestamp_ms: asOf - 1_000, latency_ms: 100, provider: 'codex', auth_index: 'auth-2',
+        model: 'gpt-5', client_agent: 'codex-cli', failed: true, fail_status_code: 500, generate: true, tokens: {}, has_request_log: false,
+      }],
+    }));
+    const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ left: 0, right: 360, top: 0, bottom: 300, width: 360, height: 300, x: 0, y: 0, toJSON() {} }) as DOMRect,
+    );
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{ target, contentRect: { width: 360, height: 300 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    onTestFinished(() => box.mockRestore());
+
+    renderWithOmc(<ThemeProvider><RoutingPanel /></ThemeProvider>, { route: '/' });
+    const map = await screen.findByTestId('routing-map');
+    await waitFor(() => expect(map.querySelectorAll('[data-node]')).toHaveLength(3));
+    const credential = map.querySelector<HTMLElement>('[data-node="auth:auth-2"]')!;
+    expect(credential.tabIndex).toBe(0);
+    expect(credential.getAttribute('data-tip')).toContain('failed');
+    // The refusal is also a shape on the mark, so it never rests on colour alone.
+    expect(credential.querySelector('[class*="corner-refusing"]')).not.toBeNull();
+    const model = map.querySelector<HTMLElement>('[data-node="model:gpt-5"]')!;
+    expect(model.getAttribute('data-tip')).not.toContain('failed');
+  });
+
+  it('names when a resting phone card comes back as a clock time, which cannot go stale while its readout is open', async () => {
+    const api = installOmcApi();
+    const asOf = Date.now();
+    api.on('GET', '/usage/routing', () => json({
+      as_of_ms: Date.now(), window_ms: 60_000, has_more: false,
+      cooldowns: [{ auth_index: 'auth-2', provider: 'codex', status_code: 429, quota_exceeded: false, until_at_ms: asOf + 90_000 }],
+      records: [{
+        id: 1, event_key: 'e1', timestamp_ms: asOf - 1_000, latency_ms: 100, provider: 'codex', auth_index: 'auth-2',
+        model: 'gpt-5', client_agent: 'codex-cli', failed: false, generate: true, tokens: {}, has_request_log: false,
+      }],
+    }));
+    const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ left: 0, right: 360, top: 0, bottom: 300, width: 360, height: 300, x: 0, y: 0, toJSON() {} }) as DOMRect,
+    );
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{ target, contentRect: { width: 360, height: 300 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    onTestFinished(() => box.mockRestore());
+
+    renderWithOmc(<ThemeProvider><RoutingPanel /></ThemeProvider>, { route: '/' });
+    const map = await screen.findByTestId('routing-map');
+    const credential = await waitFor(() => {
+      const element = map.querySelector<HTMLElement>('[data-node="auth:auth-2"]');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    await waitFor(() => expect(credential.getAttribute('data-tip')).toMatch(/\d{2}:\d{2}/));
+    const readout = credential.getAttribute('data-tip')!;
+    // A clock time, not "back in 1 min": the same text stays true for as long as it is open.
+    expect(readout).not.toMatch(/back in|后恢复/);
+    expect(credential.querySelector('[class*="corner-resting"]')).not.toBeNull();
+  });
+
+  it('shows a card again when it returns while it was fading out under its replacement', async () => {
+    const { RoutingMap } = await import('../src/components/dashboard/routing/RoutingMap');
+    const { buildRoutingTopology } = await import('../src/types/usageRouting');
+    const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ left: 0, right: 1200, top: 0, bottom: 320, width: 1200, height: 320, x: 0, y: 0, toJSON() {} }) as DOMRect,
+    );
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{ target, contentRect: { width: 1200, height: 320 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    onTestFinished(() => box.mockRestore());
+    const now = Date.now();
+    const topologyOf = (model: string) => buildRoutingTopology([{
+      id: 1, event_key: 'e1', timestamp_ms: now - 1_000, latency_ms: 100, provider: 'codex', auth_index: 'auth-1',
+      model, client_agent: 'codex-cli', failed: false, generate: true, tokens: {}, has_request_log: false,
+    } as unknown as UsageEvent], [], now);
+    const sources = { credentials: new Map(), providerIcons: {}, pluginLogos: {} } as unknown as Parameters<typeof RoutingMap>[0]['sources'];
+    const arrivals = { id: 0, routes: [] };
+    const client = createTestQueryClient();
+    const view = (model: string) => (
+      <QueryClientProvider client={client}>
+        <I18nProvider>
+          <ThemeProvider><RoutingMap topology={topologyOf(model)} nowMs={now} skewMs={0} sources={sources} arrivals={arrivals} /></ThemeProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(view('model-a'));
+    const map = await screen.findByTestId('routing-map');
+    await waitFor(() => expect(map.querySelector('[data-node="model:model-a"]')).not.toBeNull());
+    const first = map.querySelector<HTMLElement>('[data-node="model:model-a"]')!;
+
+    // B takes A's slot: A, fading out there, is hidden rather than drawn under B.
+    rerender(view('model-b'));
+    await waitFor(() => expect(first.style.visibility).toBe('hidden'));
+
+    // A comes back before its fade ends and reuses its card: it must be seen again.
+    rerender(view('model-a'));
+    await waitFor(() => expect(map.querySelector('[data-node="model:model-a"]')?.getAttribute('data-phase')).not.toBe('exiting'));
+    expect(map.querySelector<HTMLElement>('[data-node="model:model-a"]')!.style.visibility).toBe('');
   });
 });
 
@@ -1648,6 +2220,90 @@ describe('DashboardTrendChart native SVG sparkline', () => {
     expect(screen.getByText('empty-1700000000000')).toBeTruthy();
     expect(screen.getByText('—')).toBeTruthy();
   });
+
+  it('updates SVG geometry directly without element-scoped view transitions and keeps the SVG host out of flow', () => {
+    const startViewTransition = vi.fn((update: () => void) => {
+      update();
+      return { ready: Promise.resolve(), finished: Promise.resolve() };
+    });
+    const proto = Element.prototype as Element & { startViewTransition?: typeof startViewTransition };
+    const hadOwn = Object.prototype.hasOwnProperty.call(proto, 'startViewTransition');
+    const original = proto.startViewTransition;
+    proto.startViewTransition = startViewTransition;
+    onTestFinished(() => {
+      if (hadOwn) proto.startViewTransition = original;
+      else delete proto.startViewTransition;
+    });
+
+    const pickRequests = (point: { v?: number }) => point.v ?? 0;
+    const initialPoints = [
+      { t: 1_700_000_000_000, v: 10, f: 0, tokens: 100 },
+      { t: 1_700_000_060_000, v: 30, f: 0, tokens: 300 },
+    ];
+    const surface = renderWithOmc(
+      <ThemeProvider>
+        <DashboardTrendChart
+          ariaLabel="Total requests"
+          height={64}
+          points={initialPoints}
+          pick={pickRequests}
+        />
+      </ThemeProvider>,
+    );
+
+    expect(surface.container.querySelector('.omc-chart-morph')).toBeNull();
+    const chart = screen.getByRole('img', { name: 'Total requests' });
+    expect(chart.className).toContain('absolute');
+    expect(chart.className).toContain('inset-0');
+    const svg = surface.container.querySelector('svg.omc-sparkline-surface');
+    expect(svg?.getAttribute('height')).toBe('100%');
+    const initialPath = surface.container.querySelector('svg path[fill="none"]')?.getAttribute('d');
+
+    surface.rerender(
+      <ThemeProvider>
+        <DashboardTrendChart
+          ariaLabel="Total requests"
+          height={64}
+          points={[
+            { t: 1_700_000_000_000, v: 10, f: 0, tokens: 100 },
+            { t: 1_700_000_060_000, v: 30, f: 0, tokens: 300 },
+            { t: 1_700_000_120_000, v: 90, f: 0, tokens: 900 },
+          ]}
+          pick={pickRequests}
+        />
+      </ThemeProvider>,
+    );
+
+    const updatedPath = surface.container.querySelector('svg path[fill="none"]')?.getAttribute('d');
+    expect(updatedPath).not.toBe(initialPath);
+    expect(startViewTransition).not.toHaveBeenCalled();
+  });
+});
+
+describe('RollingNumber static box parity', () => {
+  it('wraps initial pre-hydration and missing readouts in an element child so .tile-value > * container sizing applies on Frame 1', () => {
+    const surface = renderWithOmc(
+      <RollingNumberGroup>
+        <div className="tile-value" data-testid="rpm-value">
+          <RollingNumber readout={{ number: 12.5, suffix: '', format: { maximumFractionDigits: 1 } }} />
+        </div>
+        <div className="tile-value" data-testid="empty-value">
+          <RollingNumber readout={undefined} />
+        </div>
+      </RollingNumberGroup>,
+    );
+
+    const rpmChild = screen.getByTestId('rpm-value').firstElementChild;
+    expect(rpmChild?.tagName).toBe('SPAN');
+    expect(rpmChild?.className).toBe('rolling-number-static');
+    expect(rpmChild?.textContent).toBe('12.5');
+
+    const emptyChild = screen.getByTestId('empty-value').firstElementChild;
+    expect(emptyChild?.tagName).toBe('SPAN');
+    expect(emptyChild?.className).toBe('rolling-number-static');
+    expect(emptyChild?.textContent).toBe('—');
+    surface.unmount();
+  });
 });
 
 describe('ShellLoading and LoadingRegion continuity', () => {
@@ -1779,8 +2435,8 @@ describe('ShellLoading and LoadingRegion continuity', () => {
         { client },
       );
 
-      // 19 static items minus 2 hidden (`/agent`, `/playground`) = 17 rendered rail rows.
-      expect(container.querySelectorAll('.shell-loading-nav-item')).toHaveLength(17);
+      // 20 static items minus 2 hidden (`/agent`, `/playground`) = 18 rendered rail rows.
+      expect(container.querySelectorAll('.shell-loading-nav-item')).toHaveLength(18);
       expect(container.querySelector('.placeholder-insights-rankings')).not.toBeNull();
     } finally {
       window.history.replaceState(null, '', originalPath);
@@ -1956,5 +2612,160 @@ describe('ResponsiveSegmented', () => {
       />,
     );
     expect(screen.getByRole('radio', { name: 'Option 4' }).getAttribute('aria-checked')).toBe('true');
+  });
+});
+
+describe('Switch', () => {
+  it('renders a native switch button with data-slot attributes and reflects controlled and uncontrolled state', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <Switch checked={false} onChange={onChange} aria-label="Auto sync" data-tip="Sync automatically" />,
+    );
+
+    const control = screen.getByRole('switch', { name: 'Auto sync' });
+    expect(control.tagName).toBe('BUTTON');
+    expect(control.getAttribute('type')).toBe('button');
+    expect(control.getAttribute('data-slot')).toBe('switch');
+    expect(control.getAttribute('aria-checked')).toBe('false');
+    expect(control.hasAttribute('data-unchecked')).toBe(true);
+    expect(control.hasAttribute('data-checked')).toBe(false);
+    expect(control.getAttribute('data-tip')).toBe('Sync automatically');
+    expect(control.querySelector('[data-slot="switch-thumb"]')).not.toBeNull();
+
+    rerender(<Switch checked onChange={onChange} aria-label="Auto sync" />);
+    expect(control.getAttribute('aria-checked')).toBe('true');
+    expect(control.hasAttribute('data-checked')).toBe(true);
+    expect(control.hasAttribute('data-unchecked')).toBe(false);
+
+    const uncontrolledChange = vi.fn();
+    render(<Switch defaultChecked onChange={uncontrolledChange} aria-label="Uncontrolled toggle" />);
+    const uncontrolled = screen.getByRole('switch', { name: 'Uncontrolled toggle' });
+    expect(uncontrolled.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(uncontrolled);
+    expect(uncontrolled.getAttribute('aria-checked')).toBe('false');
+    expect(uncontrolledChange).toHaveBeenCalledTimes(1);
+    expect(uncontrolledChange.mock.calls[0]?.[0]).toBe(false);
+  });
+
+  it('toggles controlled state on activation and passes the triggering event to onChange', () => {
+    const onChange = vi.fn();
+    const Controlled = () => {
+      const [checked, setChecked] = React.useState(false);
+      return (
+        <Switch
+          checked={checked}
+          aria-label="Enable routing"
+          onChange={(next, event) => {
+            onChange(next, event);
+            setChecked(next);
+          }}
+        />
+      );
+    };
+
+    render(<Controlled />);
+    const control = screen.getByRole('switch', { name: 'Enable routing' });
+
+    fireEvent.click(control);
+    expect(control.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(control);
+    expect(control.getAttribute('aria-checked')).toBe('false');
+
+    expect(onChange.mock.calls.map(([next]) => next)).toEqual([true, false]);
+    expect(onChange.mock.calls[0]?.[1]).toBeInstanceOf(Event);
+  });
+
+  it('respects disabled and loading states while preserving explicit aria-busy when not loading', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <Switch checked={false} disabled onChange={onChange} aria-label="Locked setting" />,
+    );
+    const control = screen.getByRole('switch', { name: 'Locked setting' }) as HTMLButtonElement;
+    expect(control.disabled).toBe(true);
+    expect(control.hasAttribute('data-disabled')).toBe(true);
+    expect(control.getAttribute('aria-busy')).toBeNull();
+
+    fireEvent.click(control);
+    fireEvent.keyDown(control, { key: 'Enter' });
+    fireEvent.keyDown(control, { key: ' ' });
+    fireEvent.keyUp(control, { key: ' ' });
+    expect(onChange).not.toHaveBeenCalled();
+
+    rerender(<Switch checked loading onChange={onChange} aria-label="Locked setting" />);
+    expect(control.disabled).toBe(true);
+    expect(control.hasAttribute('data-disabled')).toBe(true);
+    expect(control.getAttribute('aria-busy')).toBe('true');
+
+    fireEvent.click(control);
+    fireEvent.keyDown(control, { key: 'Enter' });
+    fireEvent.keyDown(control, { key: ' ' });
+    fireEvent.keyUp(control, { key: ' ' });
+    expect(onChange).not.toHaveBeenCalled();
+
+    rerender(<Switch checked aria-busy onChange={onChange} aria-label="Locked setting" />);
+    expect(control.disabled).toBe(false);
+    expect(control.getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(control);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0]?.[0]).toBe(false);
+  });
+
+  it('supports label htmlFor, wrapping label, onClick stopPropagation/preventDefault, and HTMLButtonElement ref forwarding', () => {
+    const onChange = vi.fn();
+    const onParentClick = vi.fn();
+    const ref = React.createRef<HTMLButtonElement>();
+
+    render(
+      <div>
+        <label htmlFor="switch-by-id">Named by label</label>
+        <div onClick={onParentClick}>
+          <Switch
+            id="switch-by-id"
+            ref={ref}
+            checked={false}
+            onClick={(event) => event.stopPropagation()}
+            onChange={onChange}
+          />
+        </div>
+      </div>,
+    );
+
+    const byLabel = screen.getByLabelText('Named by label');
+    expect(byLabel).toBe(ref.current);
+    expect(ref.current).toBeInstanceOf(HTMLButtonElement);
+    expect(byLabel.getAttribute('role')).toBe('switch');
+
+    fireEvent.click(screen.getByText('Named by label'));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0]?.[0]).toBe(true);
+    expect(onParentClick).not.toHaveBeenCalled();
+
+    ref.current?.click();
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onParentClick).not.toHaveBeenCalled();
+
+    const preventedChange = vi.fn();
+    render(
+      <Switch
+        checked={false}
+        aria-label="Prevented switch"
+        onClick={(event) => event.preventDefault()}
+        onChange={preventedChange}
+      />,
+    );
+    fireEvent.click(screen.getByRole('switch', { name: 'Prevented switch' }));
+    expect(preventedChange).not.toHaveBeenCalled();
+
+    const wrappedChange = vi.fn();
+    render(
+      <label>
+        <span>Wrapped label</span>
+        <Switch checked={false} onChange={wrappedChange} />
+      </label>,
+    );
+    fireEvent.click(screen.getByText('Wrapped label'));
+    expect(wrappedChange).toHaveBeenCalledTimes(1);
+    expect(wrappedChange.mock.calls[0]?.[0]).toBe(true);
   });
 });

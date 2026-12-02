@@ -6,11 +6,18 @@ import { useProgressTask } from '../../hooks/useProgressTask';
 import { progressTasks } from '../../utils/progressTasks';
 import { isDemoMode } from '../../types/demoMode';
 import {
+  DEFAULT_FOLDED_NAV,
+  NAV_FOLDED_PREFERENCE,
   NAV_HIDDEN_PREFERENCE,
   NAV_ORDER_PREFERENCE,
   buildNavGroupSpecs,
+  parseFoldedNavGroups,
   parseHiddenNavKeys,
   parseNavOrder,
+  parseSiderWidth,
+  SIDER_COLLAPSED_WIDTH,
+  SIDER_WIDTH,
+  SIDER_WIDTH_PREFERENCE,
   type NavGroupSpec,
 } from '../../types/sidebarNav';
 import { consoleRouteRegistry, currentConsolePathname } from '../../routePreload';
@@ -55,6 +62,19 @@ function resolveSelectedNavItem(
     .filter((entry) => pathname === entry.itemKey || pathname.startsWith(`${entry.itemKey}/`))
     .sort((a, b) => b.itemKey.length - a.itemKey.length)[0];
   return match ?? { groupKey: 'operate', itemKey: '/dashboard' };
+}
+
+function readCachedFoldedGroups(queryClient: React.ContextType<typeof QueryClientContext>): ReadonlySet<string> {
+  const stored = queryClient?.getQueryData<Record<string, unknown>>(['preferences'])?.[NAV_FOLDED_PREFERENCE];
+  return new Set(parseFoldedNavGroups(stored) ?? DEFAULT_FOLDED_NAV);
+}
+
+function readCachedSiderWidth(queryClient: React.ContextType<typeof QueryClientContext>): number {
+  const stored = parseSiderWidth(queryClient?.getQueryData<Record<string, unknown>>(['preferences'])?.[SIDER_WIDTH_PREFERENCE]);
+  if (stored !== undefined) return stored;
+  // A shell that has already drawn in this page left its width on the document.
+  const drawn = typeof document === 'undefined' ? NaN : Number.parseFloat(document.documentElement.style.getPropertyValue('--app-sider-width'));
+  return drawn > SIDER_COLLAPSED_WIDTH ? (parseSiderWidth(drawn) ?? SIDER_WIDTH.default) : SIDER_WIDTH.default;
 }
 
 function readCachedCollapsedState(queryClient: React.ContextType<typeof QueryClientContext>): boolean {
@@ -102,16 +122,39 @@ export const ShellLoading: React.FC = () => {
   }
 
   const isCollapsed = readCachedCollapsedState(queryClient);
+  const siderWidth = isCollapsed ? SIDER_COLLAPSED_WIDTH : readCachedSiderWidth(queryClient);
   const isDemo = isDemoMode();
   const navGroups = readCachedNavLayout(queryClient);
-  const { itemKey: selectedKey } = resolveSelectedNavItem(navGroups, pathname);
+  const { groupKey: selectedGroupKey, itemKey: selectedKey } = resolveSelectedNavItem(navGroups, pathname);
+  // The shell opens the current page's group on arrival, so the stand-in draws it open too.
+  const storedFolds = readCachedFoldedGroups(queryClient);
+  const isFolded = (groupKey: string) => groupKey !== selectedGroupKey && storedFolds.has(groupKey);
   const loadingBody = consoleRouteRegistry.resolve(pathname)?.loadingBody ?? 'list';
   let rowIndex = 0;
+
+  const renderRow = (item: NavGroupSpec['items'][number]) => {
+    const row = rowIndex++;
+    const isSelected = item.key === selectedKey;
+    const labelWidth = item.skeletonWidth ?? (48 + ((row * 7) % 18));
+    return (
+      <span key={item.key} className={clsx('shell-loading-nav-item', isSelected && 'is-selected')}>
+        <Placeholder width={16} height={16} row={row} />
+        {!isCollapsed && <Placeholder width={`${labelWidth}%`} row={row} className="placeholder-line" />}
+      </span>
+    );
+  };
+  const renderTitle = (groupIndex: number) => (
+    <div className="app-menu-group-title">
+      <span className="shell-loading-nav-group-label">
+        <Placeholder width={28} row={groupIndex} className="placeholder-line is-meta" />
+      </span>
+    </div>
+  );
 
   return (
     <div
       className="app-shell shell-loading"
-      style={{ '--sider-width': isCollapsed ? '58px' : '236px' } as React.CSSProperties}
+      style={{ '--sider-width': `${siderWidth}px` } as React.CSSProperties}
     >
       <aside
         className={clsx('app-sider shell-loading-sider', isCollapsed && 'app-sider-collapsed')}
@@ -126,47 +169,28 @@ export const ShellLoading: React.FC = () => {
             <BrandArtwork shape="wordmark" height={20} className="app-brand-logo" />
           </div>
         )}
-        <div className="app-sider-scroll">
-          <div className="app-sider-viewport">
-            <div className="app-menu">
-              {isCollapsed
-                ? navGroups.flatMap((group) => group.items).map((item) => {
-                    const row = rowIndex++;
-                    const isSelected = item.key === selectedKey;
-                    return (
-                      <span
-                        key={item.key}
-                        className={clsx('shell-loading-nav-item', isSelected && 'is-selected')}
-                      >
-                        <Placeholder width={16} height={16} row={row} />
+        <div className="app-menu-nav">
+          <div className="app-sider-scroll">
+            <div className="app-sider-viewport">
+              <div className="app-menu">
+                {navGroups.map((group, groupIndex) => {
+                  if (isCollapsed) {
+                    const gap = groupIndex > 0 && <span key={`gap-${group.key}`} className="app-menu-rail-gap" />;
+                    if (!isFolded(group.key)) return [gap, ...group.items.map(renderRow)];
+                    return [gap, (
+                      <span key={group.key} className="shell-loading-nav-item">
+                        <Placeholder width={16} height={16} row={rowIndex++} />
                       </span>
-                    );
-                  })
-                : navGroups.map((group, groupIndex) => (
+                    )];
+                  }
+                  return (
                     <div key={group.key} className="app-menu-group">
-                      <div className="app-menu-group-title">
-                        <span className="shell-loading-nav-group-label">
-                          <Placeholder width={28} row={groupIndex} className="placeholder-line is-meta" />
-                        </span>
-                      </div>
-                      <div className="app-menu-group-list">
-                        {group.items.map((item) => {
-                          const row = rowIndex++;
-                          const isSelected = item.key === selectedKey;
-                          const labelWidth = item.skeletonWidth ?? (48 + ((row * 7) % 18));
-                          return (
-                            <span
-                              key={item.key}
-                              className={clsx('shell-loading-nav-item', isSelected && 'is-selected')}
-                            >
-                              <Placeholder width={16} height={16} row={row} />
-                              <Placeholder width={`${labelWidth}%`} row={row} className="placeholder-line" />
-                            </span>
-                          );
-                        })}
-                      </div>
+                      {renderTitle(groupIndex)}
+                      {!isFolded(group.key) && <div className="app-menu-group-list">{group.items.map(renderRow)}</div>}
                     </div>
-                  ))}
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

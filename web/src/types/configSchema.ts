@@ -23,6 +23,23 @@ export type ConfigFieldType =
   | 'ice_servers'
   | 'json_editor';
 
+export const ANTIGRAVITY_AICODE_ENDPOINT_MODES = ['v1internal', 'auto', 'v1alpha'] as const;
+export type AntigravityAICodeEndpointMode = (typeof ANTIGRAVITY_AICODE_ENDPOINT_MODES)[number];
+
+const ANTIGRAVITY_AICODE_ENDPOINT_MODE_LABELS: Record<AntigravityAICodeEndpointMode, MessageKey> = {
+  v1internal: 'cfg.ag_aicode_mode_v1internal',
+  auto: 'cfg.ag_aicode_mode_auto',
+  v1alpha: 'cfg.ag_aicode_mode_v1alpha',
+};
+
+export const CLAUDE_CLOAK_ENTRYPOINTS = ['cli', 'sdk-cli'] as const;
+export type ClaudeCloakEntrypoint = (typeof CLAUDE_CLOAK_ENTRYPOINTS)[number];
+
+const CLAUDE_CLOAK_ENTRYPOINT_LABELS: Record<ClaudeCloakEntrypoint, MessageKey> = {
+  cli: 'cfg.claude_cloak_entrypoint_cli',
+  'sdk-cli': 'cfg.claude_cloak_entrypoint_sdk_cli',
+};
+
 export interface ConfigFieldOption {
   /** The picker's key. */
   value: string;
@@ -35,6 +52,8 @@ export interface ConfigFieldOption {
   yamlValue?: unknown;
 }
 
+export type ConfigStringValidation = 'whole_second_duration';
+
 export interface ConfigFieldDefinition {
   id: string;
   sectionId: ConfigSectionId;
@@ -45,6 +64,8 @@ export interface ConfigFieldDefinition {
   /** Earlier v8 layout; also the compatible write path when neither spelling is present. */
   legacyYamlPath?: string[];
   type: ConfigFieldType;
+  /** Optional pre-save string validator matching CPA's config validation rules. */
+  stringValidation?: ConfigStringValidation;
   /** The value is shown for context but owned outside this editor. */
   isReadOnly?: boolean;
   /**
@@ -93,7 +114,7 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
     labelKey: 'cfg.grp_service',
     descKey: 'cfg.grp_service_desc',
     variant: 'form-grid',
-    fieldIds: ['host', 'port', 'serverId', 'authDir', 'kvStoreDisabled', 'kvStorePath', 'trustedProxies', 'maxRequestBodyBytes', 'shutdownTimeout', 'githubToken'],
+    fieldIds: ['host', 'port', 'serverId', 'authDir', 'kvStoreDisabled', 'kvStorePath', 'thoughtSignatureTTL', 'trustedProxies', 'maxRequestBodyBytes', 'shutdownTimeout', 'githubToken'],
   },
   {
     id: 'grp_apikeys',
@@ -135,7 +156,14 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
     labelKey: 'cfg.grp_routing_affinity',
     descKey: 'cfg.grp_routing_affinity_desc',
     variant: 'form-grid',
-    fieldIds: ['routingStrategy', 'routingSessionAffinityTTL', 'routingSessionAffinity', 'routingSessionAffinitySubagents', 'routingSessionAffinityRebindOn'],
+    fieldIds: [
+      'routingStrategy',
+      'routingSessionAffinityTTL',
+      'routingSessionAffinity',
+      'routingSessionAffinitySubagents',
+      'routingSessionAffinityRebindOn',
+      'routingSessionAffinityRebindOnModels',
+    ],
   },
   {
     id: 'grp_response_compression',
@@ -244,6 +272,9 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
       'claudeServerSideFallback',
       'claudeSessionDatePinDays',
       'claudeDisableCloakMode',
+      'claudeCloakEntrypoint',
+      'claudeCloakSystemPromptPrefix',
+      'claudeCloakSystemPromptPrefixFile',
       'claudeDisableCloakingModelList',
       'claudeShowCodexCommentary',
     ],
@@ -286,7 +317,9 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
     variant: 'settings-list',
     fieldIds: [
       'antigravityCredits',
+      'antigravityAICodeEndpointMode',
       'antigravityTosPauseWindow',
+      'antigravitySkipRefreshOnTOSViolation',
       'antigravityPoolEnabled',
       'antigravityPoolIdleConnTimeout',
       'antigravityPoolMaxIdleConnsPerHost',
@@ -411,6 +444,18 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     defaultValue: '',
     placeholder: '<auth-dir>/kv.db',
     keywords: ['kv', 'bbolt', 'persistence', 'storage', 'path', 'kv.db'],
+  },
+  {
+    id: 'thoughtSignatureTTL',
+    sectionId: 'connectivity',
+    labelKey: 'cfg.f_thought_signature_ttl',
+    descKey: 'cfg.f_thought_signature_ttl_desc',
+    yamlPath: ['server', 'kv-store', 'thought-signature-ttl'],
+    type: 'string',
+    defaultValue: '',
+    placeholder: '168h',
+    stringValidation: 'whole_second_duration',
+    keywords: ['kv', 'kv-store', 'thought', 'signature', 'ttl', 'cache', 'antigravity', 'lease', 'retention'],
   },
   {
     id: 'apiKeys',
@@ -769,6 +814,16 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
       { value: 'never', labelKey: 'cfg.affinity_rebind_never' },
     ],
     keywords: ['affinity', 'session', 'rebind', 'failover'],
+  },
+  {
+    id: 'routingSessionAffinityRebindOnModels',
+    sectionId: 'network',
+    labelKey: 'cfg.f_affinity_rebind_on_models',
+    descKey: 'cfg.f_affinity_rebind_on_models_desc',
+    yamlPath: ['routing', 'session-affinity-rebind-on-models'],
+    type: 'string_list',
+    placeholderKey: 'cfg.string_list_placeholder',
+    keywords: ['affinity', 'session', 'rebind', 'never', 'models', 'pin'],
   },
   {
     id: 'videoResultAuthCacheTTL',
@@ -1382,6 +1437,39 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     keywords: ['claude', 'cloak', 'system prompt'],
   },
   {
+    id: 'claudeCloakEntrypoint',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_claude_cloak_entrypoint',
+    descKey: 'cfg.f_claude_cloak_entrypoint_desc',
+    yamlPath: ['upstream', 'claude', 'cloak', 'entrypoint'],
+    type: 'select',
+    defaultValue: 'cli',
+    options: CLAUDE_CLOAK_ENTRYPOINTS.map((value) => ({
+      value,
+      labelKey: CLAUDE_CLOAK_ENTRYPOINT_LABELS[value],
+    })),
+    keywords: ['claude', 'cloak', 'entrypoint', 'cli', 'sdk-cli', 'cc_entrypoint', 'agent sdk'],
+  },
+  {
+    id: 'claudeCloakSystemPromptPrefix',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_claude_cloak_system_prompt_prefix',
+    descKey: 'cfg.f_claude_cloak_system_prompt_prefix_desc',
+    yamlPath: ['upstream', 'claude', 'cloak', 'system-prompt-prefix'],
+    type: 'textarea',
+    keywords: ['claude', 'cloak', 'system-prompt-prefix', 'system prompt', 'prefix', 'prompt', 'json'],
+  },
+  {
+    id: 'claudeCloakSystemPromptPrefixFile',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_claude_cloak_system_prompt_prefix_file',
+    descKey: 'cfg.f_claude_cloak_system_prompt_prefix_file_desc',
+    yamlPath: ['upstream', 'claude', 'cloak', 'system-prompt-prefix-file'],
+    type: 'string',
+    placeholder: '/path/to/system-prompt-prefix.txt',
+    keywords: ['claude', 'cloak', 'system-prompt-prefix-file', 'system prompt', 'prefix', 'file', 'path'],
+  },
+  {
     id: 'claudeDisableCloakingModelList',
     sectionId: 'providers',
     labelKey: 'cfg.f_claude_cloaking_model_list',
@@ -1466,6 +1554,20 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     keywords: ['claude', 'x-client-request-id', 'request id', 'header'],
   },
   {
+    id: 'antigravityAICodeEndpointMode',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_ag_aicode_endpoint_mode',
+    descKey: 'cfg.f_ag_aicode_endpoint_mode_desc',
+    yamlPath: ['oauth', 'providers', 'antigravity', 'aicode-endpoint-mode'],
+    type: 'select',
+    defaultValue: 'v1internal',
+    options: ANTIGRAVITY_AICODE_ENDPOINT_MODES.map((value) => ({
+      value,
+      labelKey: ANTIGRAVITY_AICODE_ENDPOINT_MODE_LABELS[value],
+    })),
+    keywords: ['antigravity', 'aicode', 'endpoint', 'mode', 'v1internal', 'v1alpha', 'auto', 'USE_AICODE'],
+  },
+  {
     id: 'antigravityTosPauseWindow',
     sectionId: 'providers',
     labelKey: 'cfg.f_ag_tos_pause_window',
@@ -1474,6 +1576,16 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     type: 'string',
     placeholder: '0',
     keywords: ['antigravity', 'tos', 'pause', 'window', 'violation', 'suspension', 'pool'],
+  },
+  {
+    id: 'antigravitySkipRefreshOnTOSViolation',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_ag_skip_refresh_on_tos',
+    descKey: 'cfg.f_ag_skip_refresh_on_tos_desc',
+    yamlPath: ['oauth', 'providers', 'antigravity', 'skip-refresh-on-tos-violation'],
+    type: 'switch',
+    defaultValue: false,
+    keywords: ['antigravity', 'tos', 'violation', 'refresh', 'skip', 'oauth', 'token'],
   },
   {
     id: 'antigravityPoolEnabled',

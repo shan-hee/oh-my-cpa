@@ -5,8 +5,10 @@ import {
   DialogClose,
   DialogPopup,
   DialogPortal,
+  DialogTitle,
   DialogViewport,
 } from '@/components/ui/dialog';
+import { OVERLAY_Z } from '@/components/ui/overlay-z';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ActionBarPrimitive, MessagePartPrimitive, MessagePrimitive, groupPartByType, useAuiState } from '@assistant-ui/react';
@@ -119,15 +121,14 @@ function SentImageGallery({ images }: { images: readonly string[] }) {
         }}
       >
         <DialogPortal>
-          <DialogBackdrop style={{ zIndex: 1100 }} className="omc-overlay-backdrop fixed inset-0 z-[1100] bg-overlay" />
+          <DialogBackdrop style={{ zIndex: OVERLAY_Z.lightbox }} className="omc-overlay-backdrop fixed inset-0 bg-overlay" />
           <DialogViewport
-            style={{ zIndex: 1101 }}
-            className="fixed inset-0 z-[1101] flex items-center justify-center p-6"
+            style={{ zIndex: OVERLAY_Z.lightbox + 1 }}
+            className="fixed inset-0 flex items-center justify-center p-6"
             onClick={() => setActiveIndex(null)}
           >
             <DialogPopup
               data-slot="dialog-content"
-              aria-label={isOpen ? t('agent.image.alt', { n: activeIndex + 1 }) : undefined}
               className="omc-dialog-surface relative flex max-h-[90dvh] max-w-[92vw] items-center justify-center outline-none"
               onClick={(event) => event.stopPropagation()}
               onKeyDown={(event) => {
@@ -136,6 +137,9 @@ function SentImageGallery({ images }: { images: readonly string[] }) {
                 else if (event.key === 'ArrowRight') setActiveIndex((activeIndex + 1) % count);
               }}
             >
+              <DialogTitle className="sr-only">
+                {t('agent.image.alt', { n: (isOpen ? activeIndex : 0) + 1 })}
+              </DialogTitle>
               {isOpen && (
                 <img
                   src={images[activeIndex]}

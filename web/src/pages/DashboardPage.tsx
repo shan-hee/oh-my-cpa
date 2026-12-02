@@ -7,7 +7,7 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { AppstoreOutlined, ArrowDownOutlined, ArrowUpOutlined, HistoryOutlined, KeyOutlined, QuestionCircleOutlined, ReceiptOutlined, RightOutlined, SwapOutlined } from '../components/icons';
+import { AppstoreOutlined, ArrowDownOutlined, ArrowUpOutlined, HistoryOutlined, KeyOutlined, QuestionCircleOutlined, ReceiptOutlined, RightOutlined, SwapOutlined, TrophyOutlined } from '../components/icons';
 import { calendarPresetLabel } from '../components/common/timeRange/presetGroups';
 import { changeTrend, formatChange, formatCountBaseline } from '../types/insightsFormat';
 import { useComparisonTip } from '../hooks/useCompareWindowLabel';
@@ -40,7 +40,7 @@ import { TimeRangeControl } from '../components/dashboard/TimeRangeControl';
 import { RollingNumber, RollingNumberGroup } from '../components/dashboard/RollingNumber';
 import { TokenHeatmap, TOKEN_HEATMAP_QUERY_KEY } from '../components/dashboard/TokenHeatmap';
 import { RoutingPanel } from '../components/dashboard/routing/RoutingPanel';
-import { RoutingMapSkeleton } from '../components/dashboard/routing/RoutingMapSkeleton';
+import { RoutingPanelPlaceholder } from '../components/dashboard/routing/RoutingMapSkeleton';
 import {
   CredentialQuota,
   CREDENTIAL_FILES_QUERY_KEY,
@@ -98,7 +98,7 @@ import {
 import { LoadFailure, Notice, useToast } from '../components/feedback';
 import { EmptyState } from '../components/common/EmptyState';
 import { Panel } from '../components/common/Panel';
-import { LoadingRegion, Placeholder } from '../components/common/Placeholder';
+import { LoadingRegion } from '../components/common/Placeholder';
 import { ToolButton } from '../components/common/ToolButton';
 import '../components/dashboard/dashboard.css';
 import { Tooltip } from '../components/common/Tooltip';
@@ -463,6 +463,13 @@ export const DashboardPage: React.FC = () => {
               disabled={!canDrillDown}
             />
             <ToolButton
+              icon={<TrophyOutlined />}
+              label={t('nav.ranking')}
+              onMouseEnter={() => preloadRegisteredRoute('/ranking')}
+              onFocus={() => preloadRegisteredRoute('/ranking')}
+              onClick={() => navigateTo('/ranking')}
+            />
+            <ToolButton
               icon={<AppstoreOutlined />}
               label={t('dash.layout.arrange')}
               onMouseEnter={preloadDashboardBoardEditor}
@@ -507,6 +514,14 @@ export const DashboardPage: React.FC = () => {
             onFocus={() => preloadRegisteredRoute('/usage/events')}
             onClick={handleDrillDown}
             disabled={!canDrillDown}
+          />
+          <ToolButton
+            icon={<TrophyOutlined />}
+            label={t('nav.ranking')}
+            onMouseEnter={() => preloadRegisteredRoute('/ranking')}
+            onFocus={() => preloadRegisteredRoute('/ranking')}
+            onClick={() => navigateTo('/ranking')}
+            data-testid="dashboard-open-ranking"
           />
           <ToolButton
             icon={<AppstoreOutlined />}
@@ -795,15 +810,7 @@ export const DashboardPage: React.FC = () => {
           <DeferredPanel
             priority="p1"
             immediate={isArranging}
-            fallback={(
-              <Panel className="dashboard-tile">
-                <div className="dash-skeleton-tile-head" aria-hidden="true">
-                  <Placeholder width={88} className="placeholder-line is-meta" />
-                  <Placeholder width={56} className="placeholder-line is-meta" />
-                </div>
-                <RoutingMapSkeleton className="tile-placeholder-spark" />
-              </Panel>
-            )}
+            fallback={<RoutingPanelPlaceholder />}
           >
             <RoutingPanel />
           </DeferredPanel>

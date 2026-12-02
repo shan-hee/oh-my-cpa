@@ -2,7 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { installOmcApi, type OmcApi } from './support/omcApi';
+import { installOmcApi, json, type OmcApi } from './support/omcApi';
 import { renderWithOmc } from './support/render';
 import { AppLayout } from '../src/components/common/AppLayout';
 import { HeaderNav } from '../src/components/common/HeaderNav';
@@ -20,7 +20,8 @@ let api: OmcApi;
 const MODEL_ORDER = [
   'Dashboard', 'Agent', 'Playground', 'Model Square',
   'AI providers', 'OAuth management', 'Key management', 'Routing',
-  'Insights', 'Trends', 'Request Events', 'Model Pricing', 'Logs', 'Audit trail',
+  'Request Events', 'Logs', 'Audit trail',
+  'Insights', 'Trends', 'Ranking', 'Model Pricing',
   'Plugin management', 'Plugin store',
   'Config', 'OMC Settings', 'System Information',
 ];
@@ -114,6 +115,70 @@ describe('desktop sidebar preference', () => {
     await act(async () => { read.release(); });
     await waitFor(() => expect((screen.getByRole('button', { name: 'Expand sidebar' }) as HTMLButtonElement).disabled).toBe(false));
   });
+
+  it('draws the rail at its stored width, resizes it within its range, and forgets it on a click', async () => {
+    api.on('GET', '/management/system/repository', () => ({ stargazers_count: 0 }));
+    api.on('GET', '/management/system/updates', () => ({ omc_version: { state: 'unchecked' }, cpa_version: { state: 'unchecked' } }));
+    api.state.preferences.omc_sidebar_width = 280;
+    const surface = renderWithOmc(<ThemeProvider><AppLayout /></ThemeProvider>, { route: '/dashboard', isStrict: true });
+    const edge = await screen.findByRole('separator', { name: 'Resize sidebar' });
+    const shell = surface.container.querySelector<HTMLElement>('.app-shell')!;
+    expect(shell.style.getPropertyValue('--sider-width')).toBe('280px');
+    expect(edge.getAttribute('aria-valuemin')).toBe('200');
+    expect(edge.getAttribute('aria-valuemax')).toBe('320');
+
+    fireEvent.keyDown(edge, { key: 'Home' });
+    await waitFor(() => expect(api.preferenceWrites()).toContainEqual({ key: 'omc_sidebar_width', value: 320 }));
+    await waitFor(() => expect(shell.style.getPropertyValue('--sider-width')).toBe('320px'));
+    // Enter is the keyboard's click on the edge.
+    fireEvent.keyDown(edge, { key: 'Enter' });
+    await waitFor(() => expect(api.preferenceWrites().at(-1)).toEqual({ key: 'omc_sidebar_width', value: 236 }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    await waitFor(() => expect(screen.queryByRole('separator', { name: 'Resize sidebar' })).toBeNull());
+  });
+
+  it.each([
+    { outcomes: [503, 503], settled: 280 },
+    { outcomes: [200, 503], settled: 320 },
+    { outcomes: [503, 200], settled: 200 },
+  ])('settles two queued width writes answered $outcomes on the last saved width $settled', async ({ outcomes, settled }) => {
+    api.on('GET', '/management/system/repository', () => ({ stargazers_count: 0 }));
+    api.on('GET', '/management/system/updates', () => ({ omc_version: { state: 'unchecked' }, cpa_version: { state: 'unchecked' } }));
+    api.state.preferences.omc_sidebar_width = 280;
+    const widthWrites = [api.hold('PUT', '/preferences/omc_sidebar_width'), api.hold('PUT', '/preferences/omc_sidebar_width')];
+    const collapseWrite = api.hold('PUT', '/preferences/omc_sidebar_collapsed');
+    const surface = renderWithOmc(<ThemeProvider><AppLayout /></ThemeProvider>, { route: '/dashboard', isStrict: true });
+    const edge = await screen.findByRole('separator', { name: 'Resize sidebar' });
+    const shell = surface.container.querySelector<HTMLElement>('.app-shell')!;
+    const cached = () => surface.client.getQueryData<Record<string, unknown>>(['preferences']);
+    const answer = (status: number) => status === 200 ? undefined : json({ error: 'write_busy' }, status);
+
+    fireEvent.keyDown(edge, { key: 'Home' });
+    await widthWrites[0].arrived;
+    await waitFor(() => expect(shell.style.getPropertyValue('--sider-width')).toBe('320px'));
+    fireEvent.keyDown(edge, { key: 'End' });
+    await waitFor(() => expect(shell.style.getPropertyValue('--sider-width')).toBe('200px'));
+    // Another key's write in flight keeps its own optimistic value through this key's rollback.
+    const collapse = screen.getByRole('button', { name: 'Collapse sidebar' });
+    await waitFor(() => expect((collapse as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(collapse);
+    await collapseWrite.arrived;
+
+    await act(async () => { widthWrites[0].release(answer(outcomes[0])); });
+    await widthWrites[1].arrived;
+    await act(async () => { widthWrites[1].release(answer(outcomes[1])); });
+    await waitFor(() => expect(cached()?.omc_sidebar_width).toBe(settled));
+    expect(cached()?.omc_sidebar_collapsed).toBe(true);
+    expect(api.state.preferences.omc_sidebar_width).toBe(settled);
+    expect(api.preferenceWrites().filter(write => write.key === 'omc_sidebar_width').map(write => write.value)).toEqual([320, 200]);
+
+    // The collapse was never saved either, so it returns to the absent key's default and the rail reappears.
+    await act(async () => { collapseWrite.release(answer(503)); });
+    await waitFor(() => expect(cached()).not.toHaveProperty('omc_sidebar_collapsed'));
+    await screen.findByRole('separator', { name: 'Resize sidebar' });
+    expect(shell.style.getPropertyValue('--sider-width')).toBe(`${settled}px`);
+  });
 });
 
 it('keeps plugin and system update reminders independent as observations change', async () => {
@@ -124,12 +189,21 @@ it('keeps plugin and system update reminders independent as observations change'
     cpa_version: { product: 'cpa', state: 'up_to_date' },
     plugin_update_available: hasPluginUpdate,
   }));
+  api.state.preferences.omc_nav_folded = ['plugins'];
   const surface = renderWithOmc(<ThemeProvider><AppLayout /></ThemeProvider>, { route: '/dashboard', isStrict: true });
   const dot = (route: string) => surface.container.querySelector(`[data-route-path="${route}"] [data-testid="nav-update-dot"]`);
+  const groupDot = () => surface.container.querySelector('[data-nav-group="plugins"] [data-testid="nav-update-dot"]');
+  // Folded, the plugin pages' reminder rides the group's heading.
   await waitFor(() => {
     expect(dot('/system')).not.toBeNull();
-    expect(dot('/plugins')).not.toBeNull();
+    expect(groupDot()).not.toBeNull();
   });
+  expect(surface.container.querySelector('[data-route-path="/plugins"]')).toBeNull();
+
+  fireEvent.click(surface.container.querySelector<HTMLElement>('[data-nav-group="plugins"]')!);
+  await waitFor(() => expect(api.preferenceWrites()).toContainEqual({ key: 'omc_nav_folded', value: [] }));
+  await waitFor(() => expect(dot('/plugins')).not.toBeNull());
+  expect(groupDot()).toBeNull();
   expect(dot('/plugins/store')).toBeNull();
 
   hasPluginUpdate = false;
@@ -143,6 +217,64 @@ it('keeps plugin and system update reminders independent as observations change'
   await act(async () => { await surface.client.invalidateQueries({ queryKey: UPDATE_STATUS_QUERY_KEY }); });
   await waitFor(() => expect(dot('/plugins')).not.toBeNull());
   expect(dot('/system')).not.toBeNull();
+});
+
+describe('sidebar folds', () => {
+  const mountShell = (route: string) => {
+    api.on('GET', '/management/system/repository', () => ({ stargazers_count: 0 }));
+    api.on('GET', '/management/system/updates', () => ({ omc_version: { state: 'unchecked' }, cpa_version: { state: 'unchecked' } }));
+    return renderWithOmc(<ThemeProvider><AppLayout /></ThemeProvider>, { route, isStrict: true });
+  };
+  const heading = (container: HTMLElement, groupKey: string) =>
+    container.querySelector<HTMLElement>(`.app-menu-group-title[data-nav-group="${groupKey}"]`)!;
+
+  it('opens every group by default', async () => {
+    const surface = mountShell('/dashboard');
+    await waitFor(() => expect(surface.container.querySelector('.app-menu [data-route-path="/plugins/store"]')).not.toBeNull());
+    expect([...surface.container.querySelectorAll('.app-menu-group-title[data-nav-group]')].map((node) => node.getAttribute('data-nav-group')))
+      .toEqual(['operate', 'gateway', 'records', 'observe', 'plugins', 'control']);
+  });
+
+  it('opens a folded group on arrival once, keeps a fold made afterwards, and marks the current section', async () => {
+    api.state.preferences.omc_nav_folded = ['plugins', 'records'];
+    const surface = mountShell('/logs');
+    await waitFor(() => expect(api.preferenceWrites()).toContainEqual({ key: 'omc_nav_folded', value: ['plugins'] }));
+    await waitFor(() => expect(heading(surface.container, 'records').getAttribute('aria-expanded')).toBe('true'));
+    expect(surface.container.querySelector('[data-route-path="/logs"]')).not.toBeNull();
+
+    fireEvent.click(heading(surface.container, 'records'));
+    await waitFor(() => expect(api.preferenceWrites().at(-1)).toEqual({ key: 'omc_nav_folded', value: ['plugins', 'records'] }));
+    await waitFor(() => expect(surface.container.querySelector('[data-route-path="/logs"]')).toBeNull());
+    expect(heading(surface.container, 'records').hasAttribute('data-has-current')).toBe(true);
+    expect(heading(surface.container, 'observe').hasAttribute('data-has-current')).toBe(false);
+  });
+
+  it('shows a folded group as one mark on the collapsed rail whose flyout reaches its pages', async () => {
+    api.state.preferences.omc_nav_folded = ['plugins'];
+    const surface = mountShell('/dashboard');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Collapse sidebar' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    await screen.findByRole('button', { name: 'Expand sidebar' });
+
+    expect(surface.container.querySelector('.app-menu [data-route-path="/plugins"]')).toBeNull();
+    expect(surface.container.querySelector('[data-route-path="/logs"]')).not.toBeNull();
+    const mark = surface.container.querySelector<HTMLElement>('button[data-nav-group="plugins"]')!;
+    expect(mark.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(mark);
+    const flyout = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('.app-menu-flyout');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    fireEvent.click(within(flyout).getByRole('button', { name: 'Plugin store' }));
+    await waitFor(() => expect(document.querySelector('.app-menu-flyout')).toBeNull());
+    // Arriving opens the group, so the page gets its own icon on the rail.
+    await waitFor(() => expect(api.preferenceWrites()).toContainEqual({ key: 'omc_nav_folded', value: [] }));
+    await waitFor(() => expect(
+      surface.container.querySelector('.app-menu [data-route-path="/plugins/store"]')?.classList.contains('app-menu-item-selected'),
+    ).toBe(true));
+    expect(surface.container.querySelector('button[data-nav-group="plugins"]')).toBeNull();
+  });
 });
 
 describe('sidebar selection highlight', () => {
@@ -217,6 +349,27 @@ describe('sidebar selection highlight', () => {
     rerenderState('/agent', 'operate', 'collapsed|ready');
     expect(layer0?.style.opacity).toBe('1');
     expect(layer1?.style.opacity).toBe('0');
+  });
+
+  it('brings a new selection into view but leaves the scroll alone when another group folds', () => {
+    const { container, rerenderState } = mountHighlight('/dashboard', 'operate');
+    // Draw the selection once with geometry attached, as the live rail has on its first frame.
+    rerenderState('/dashboard', 'operate', 'expanded|ready');
+    // The render container stands in for the rail's scroll viewport: 100px tall over 300px of rows.
+    const scrollTo = vi.fn();
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 300 });
+    container.getBoundingClientRect = () => mockBox(0, 100);
+    container.scrollTo = scrollTo as unknown as typeof container.scrollTo;
+    container.querySelector<HTMLElement>('[data-route-path="/dashboard"]')!.getBoundingClientRect = () => mockBox(150);
+    container.querySelector<HTMLElement>('[data-route-path="/logs"]')!.getBoundingClientRect = () => mockBox(220);
+
+    // A fold elsewhere changes the layout key while the selection stays put and was already drawn.
+    rerenderState('/dashboard', 'operate', 'expanded|plugins-folded');
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    rerenderState('/logs', 'records', 'expanded|plugins-folded');
+    expect(scrollTo).toHaveBeenCalledTimes(1);
   });
 
   it('answers brand logo clicks and preserves slide vs cross-fade in collapsed rail mode', async () => {
@@ -448,5 +601,42 @@ describe('HeaderNav demo sandbox lazy loading', () => {
     expect(screen.queryByTestId('demo-sandbox-badge')).toBeNull();
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
     expect(subscribeSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('mobile navigation sheet accessibility', () => {
+  it('names the mobile navigation sheet via sr-only SheetTitle without redundant aria-label', async () => {
+    vi.spyOn(consoleRouteRegistry, 'scheduleIdlePrewarm').mockReturnValue(() => undefined);
+    vi.spyOn(consoleRouteRegistry, 'preloadChunk').mockResolvedValue(undefined);
+    vi.spyOn(consoleRouteRegistry, 'warmIntent').mockImplementation(() => undefined);
+    api.on('GET', '/management/system/repository', () => ({ stargazers_count: 0 }));
+    api.on('GET', '/management/system/updates', () => ({ omc_version: { state: 'unchecked' }, cpa_version: { state: 'unchecked' } }));
+
+    const originalMatchMedia = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 900px'),
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    } as MediaQueryList));
+
+    try {
+      renderWithOmc(<ThemeProvider><AppLayout /></ThemeProvider>, { route: '/dashboard', isStrict: true });
+      fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+
+      const sheet = await screen.findByRole('dialog', { name: 'Navigation' });
+      expect(sheet.getAttribute('aria-label')).toBeNull();
+      const titleId = sheet.getAttribute('aria-labelledby');
+      expect(titleId).toBeTruthy();
+      const titleEl = document.getElementById(titleId!);
+      expect(titleEl?.classList.contains('sr-only')).toBe(true);
+      expect(titleEl?.textContent).toBe('Navigation');
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

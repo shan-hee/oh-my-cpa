@@ -15,6 +15,16 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { test } from 'vitest';
 import {
+  DEFAULT_FONT_ROLES,
+  fontPlatformOf,
+  fontStackFor,
+  isLocalFamilyName,
+  parseDeviceFonts,
+  parseFontRoles,
+  serializeFontRoles,
+  withDeviceFonts,
+} from '../../src/types/fonts';
+import {
   ACCENT_LABEL_CONTRAST_FLOOR,
   BUILT_IN_PALETTES,
   BUILT_IN_PALETTE_IDS,
@@ -46,6 +56,9 @@ import {
 } from '../../src/theme/themePreference.ts';
 import { mixOklab, mixSrgb, oklchHue, oklchLightness } from '../../src/theme/colorMath.ts';
 import { RADIUS } from '../../src/theme/radius.ts';
+import { TEXT } from '../../src/theme/typography.ts';
+import { OVERLAY_Z } from '../../src/components/ui/overlay-z.ts';
+import { cn } from '../../src/lib/utils.ts';
 
 const indexHTML = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
 
@@ -590,6 +603,248 @@ test('every corner in the console sits on the scale', () => {
 });
 
 /*
+ * The type scale. Six sizes by role, three weights, and the leading and tracking tokens beside
+ * them (`index.css`); `TEXT` carries the sizes to charts and editors. A stylesheet names a step,
+ * never a length: the only literal sizes are icon glyphs drawn from a font, each marked
+ * `/* glyph *\/`, and an `em` that scales inline text with its context. Each role is one of
+ * the two typefaces.
+ */
+const TEXT_STEP = '(?:caption|body|title|heading|figure|display)';
+const TYPE_RULES: Record<string, RegExp> = {
+  'font-size': new RegExp(`^(?:var\\(--text-${TEXT_STEP}\\)|inherit|\\d*\\.?\\d+em)$`),
+  'font-weight': /^(?:400|500|600|inherit)$/,
+  'line-height': /^(?:var\(--leading-(?:tight|normal|relaxed)\)|1|0|inherit|\d+px|\d*\.?\d+em)$/,
+  'letter-spacing': /^(?:var\(--tracking-(?:caps|wide|tight)\)|0|normal)$/,
+  'font-family': /^(?:var\(--font-(?:ui|mono)\)|inherit)$/,
+};
+const TAILWIND_OFF_SCALE = /^(?:text-(?:2xs|xs|sm|md|base|lg|xl|\d+xl|\[[\d.]+(?:px|rem)\])|font-(?:thin|extralight|light|bold|extrabold|black|\[.*\])|leading-(?:snug|loose|\d+|\[.*\])|tracking-(?:tighter|wider|widest|\[.*\]))$/;
+
+test('the stylesheet declares the type scale the theme module exports', () => {
+  const css = readSource('index.css');
+  const declared = Object.fromEntries(
+    [...css.matchAll(/--text-([a-z]+):\s*(\d+)px;/g)].map(([, step, value]) => [step, Number(value)]),
+  );
+  assert.deepEqual(declared, TEXT);
+});
+
+test('class merging reads every step of the type scale as a size, never as a colour', () => {
+  for (const step of Object.keys(TEXT)) {
+    // A size and an ink on one element are two groups: merging keeps both.
+    assert.equal(cn('text-primary-foreground', `text-${step}`), `text-primary-foreground text-${step}`, step);
+    assert.equal(cn('text-caption', `text-${step}`), `text-${step}`, step);
+  }
+  assert.equal(cn('tracking-caps text-fg-2', 'tracking-tight'), 'text-fg-2 tracking-tight');
+});
+
+function extractBalancedCssBlocks(source: string, header: RegExp): Array<{ start: number; end: number; body: string }> {
+  const flags = header.flags.includes('g') ? header.flags : `${header.flags}g`;
+  const re = new RegExp(header.source, flags);
+  const blocks: Array<{ start: number; end: number; body: string }> = [];
+  for (const match of source.matchAll(re)) {
+    const start = match.index!;
+    const open = start + match[0].length - 1;
+    assert.equal(source[open], '{', `header pattern must end with '{': ${header}`);
+    let depth = 1;
+    let i = open + 1;
+    while (i < source.length && depth > 0) {
+      const ch = source.charCodeAt(i);
+      if (ch === 123) depth += 1;
+      else if (ch === 125) depth -= 1;
+      i += 1;
+    }
+    assert.equal(depth, 0, `unbalanced braces for ${match[0]}`);
+    blocks.push({ start, end: i, body: source.slice(open + 1, i - 1) });
+  }
+  return blocks;
+}
+
+test('class merging reads every custom shadow token declared in @theme inline as a box-shadow', () => {
+  const indexCss = readStrippedSource('index.css');
+  const [themeBlock] = extractBalancedCssBlocks(indexCss, /@theme\s+inline\s*\{/g);
+  assert.ok(themeBlock, 'index.css must declare @theme inline');
+  const shadowNames = [...themeBlock.body.matchAll(/--shadow-([a-z0-9-]+)\s*:/g)].map(([, name]) => name!);
+  assert.ok(shadowNames.length > 0, '@theme inline must declare custom --shadow-* tokens');
+  for (const name of shadowNames) {
+    assert.equal(cn(`shadow-${name}`, 'shadow-none'), 'shadow-none', `${name} -> shadow-none`);
+    assert.equal(cn('shadow-none', `shadow-${name}`), `shadow-${name}`, `shadow-none -> ${name}`);
+    assert.equal(cn('shadow-brand', `shadow-${name}`), `shadow-brand shadow-${name}`, `shadow-brand + ${name}`);
+  }
+  assert.equal(cn('shadow-control', 'shadow-none'), 'shadow-none');
+  assert.equal(cn('shadow-well', 'shadow-field-warning'), 'shadow-field-warning');
+  assert.equal(cn('data-pressed:shadow-control', 'data-pressed:shadow-none'), 'data-pressed:shadow-none');
+});
+
+test('global :focus-visible fallback lives in @layer base without !important or forced border-radius', () => {
+  const indexCss = readStrippedSource('index.css');
+  const baseBlocks = extractBalancedCssBlocks(indexCss, /@layer\s+base\s*\{/g);
+  assert.ok(baseBlocks.length > 0, 'index.css must declare @layer base');
+  const combinedBase = baseBlocks.map((block) => block.body).join('\n');
+
+  const fallbackMatch = /:focus-visible:not\(input\)[^{]*\{([^}]*)\}/.exec(combinedBase);
+  assert.ok(fallbackMatch, 'global :focus-visible fallback must live inside @layer base');
+  const declarations = fallbackMatch[1]!;
+  assert.match(declarations, /\boutline:\s*2px solid var\(--accent\)\s*;/);
+  assert.match(declarations, /\boutline-offset:\s*2px\s*;/);
+  assert.doesNotMatch(declarations, /!important/);
+  assert.doesNotMatch(declarations, /\bborder-radius\b/);
+  assert.doesNotMatch(declarations, /\bbox-shadow\b/);
+  assert.match(combinedBase, /input:focus-visible,\s*textarea:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+
+  let outsideBase = '';
+  let cursor = 0;
+  for (const block of baseBlocks) {
+    outsideBase += indexCss.slice(cursor, block.start);
+    cursor = block.end;
+  }
+  outsideBase += indexCss.slice(cursor);
+  assert.doesNotMatch(outsideBase, /:focus-visible:not\(input\)/);
+  assert.match(outsideBase, /@media\s*\(forced-colors:\s*active\)\s*\{\s*textarea:focus-visible\s*\{[^}]*outline:\s*2px solid Highlight;/);
+});
+
+test('slider thumb uses the semantic knob background token instead of a theme-mode selector override', () => {
+  const indexCss = readStrippedSource('index.css');
+  const [themeBlock] = extractBalancedCssBlocks(indexCss, /@theme\s+inline\s*\{/g);
+  assert.ok(themeBlock);
+  assert.match(themeBlock.body, /--color-knob:\s*var\(--knob-bg\)\s*;/);
+
+  const rootBlock = /:root\s*\{([\s\S]*?)\n\}/.exec(indexCss)?.[1] ?? '';
+  const lightBlock = /:root\[data-theme-mode='light'\]\s*\{([\s\S]*?)\n\}/.exec(indexCss)?.[1] ?? '';
+  assert.match(rootBlock, /--knob-bg:\s*var\(--fg\)\s*;/);
+  assert.match(lightBlock, /--knob-bg:\s*var\(--bg\)\s*;/);
+
+  const sliderTsx = readStrippedSource('components/ui/slider.tsx');
+  assert.match(sliderTsx, /\bbg-knob\b/);
+  assert.doesNotMatch(sliderTsx, /data-theme-mode/);
+});
+
+test('OVERLAY_Z defines a strictly monotonic overlay ladder with no raw overlay z-index classes left in web/src', () => {
+  const orderedLayers = [
+    'sheet',
+    'modal',
+    'popover',
+    'dropdownMenu',
+    'confirm',
+    'lightbox',
+    'toast',
+    'select',
+    'tooltip',
+  ] as const;
+  assert.deepEqual(Object.keys(OVERLAY_Z), orderedLayers);
+
+  for (let i = 0; i < orderedLayers.length; i += 1) {
+    const layer = orderedLayers[i]!;
+    const value = OVERLAY_Z[layer];
+    assert.ok(Number.isInteger(value) && value >= 1000, `OVERLAY_Z.${layer} must be an integer >= 1000`);
+    if (i > 0) {
+      const prevLayer = orderedLayers[i - 1]!;
+      const prevValue = OVERLAY_Z[prevLayer];
+      assert.ok(
+        value > prevValue,
+        `OVERLAY_Z.${layer} (${value}) must be greater than OVERLAY_Z.${prevLayer} (${prevValue})`,
+      );
+      assert.ok(
+        value - prevValue >= 2,
+        `OVERLAY_Z.${layer} (${value}) must leave a gap >= 2 above OVERLAY_Z.${prevLayer} (${prevValue}) so z + 1 surfaces never collide`,
+      );
+    }
+  }
+
+  const rawTailwindOverlayZ: string[] = [];
+  const hardcodedOverlayZ: string[] = [];
+  for (const entry of getSourceEntries()) {
+    const relativePosix = entry.relative.split(path.sep).join('/');
+    const text = strippedSource(entry);
+    if (/\bz-\[1[01]\d{2}\]/.test(text)) {
+      rawTailwindOverlayZ.push(relativePosix);
+    }
+    if (entry.isTs && relativePosix !== 'components/ui/overlay-z.ts') {
+      if (/\bzIndex\s*[:=]\s*\{?\s*1[01]\d{2}\b/.test(text) || /\bhasHigherOpenOverlay\(\s*1[01]\d{2}\b/.test(text)) {
+        hardcodedOverlayZ.push(relativePosix);
+      }
+    }
+  }
+  assert.deepEqual(rawTailwindOverlayZ, []);
+  assert.deepEqual(hardcodedOverlayZ, []);
+});
+
+const STRING_LITERAL_RE = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
+
+function findOffScaleTailwindTokens(source: string): string[] {
+  const hits: string[] = [];
+  for (const [, , literal] of source.matchAll(STRING_LITERAL_RE)) {
+    for (const rawToken of (literal ?? '').split(/\s+/)) {
+      const token = rawToken.split(':').at(-1) ?? '';
+      if (TAILWIND_OFF_SCALE.test(token)) hits.push(rawToken);
+    }
+  }
+  return hits;
+}
+
+function findHeavyTailwindMonoLiterals(source: string): string[] {
+  const hits: string[] = [];
+  for (const [, , literal] of source.matchAll(STRING_LITERAL_RE)) {
+    const tokens = (literal ?? '').split(/\s+/);
+    const hasMono = tokens.includes('font-mono');
+    const hasHeavy = tokens.some((token) => /^font-(?:medium|semibold|bold)$/.test(token));
+    if (hasMono && hasHeavy) hits.push(literal ?? '');
+  }
+  return hits;
+}
+
+test('tailwind typography scanners detect prohibited class lists and allow scale classes', () => {
+  assert.deepEqual(findOffScaleTailwindTokens('className="text-sm font-bold leading-6 tracking-wider"'), ['text-sm', 'font-bold', 'leading-6', 'tracking-wider']);
+  assert.deepEqual(findOffScaleTailwindTokens('className="text-caption text-body font-medium leading-normal tracking-tight"'), []);
+  assert.deepEqual(findHeavyTailwindMonoLiterals('className="font-mono font-semibold text-body"'), ['font-mono font-semibold text-body']);
+  assert.deepEqual(findHeavyTailwindMonoLiterals('className="font-mono font-normal text-body"'), []);
+});
+
+test('all text sits on the type scale in one of the two typefaces', () => {
+  const offScale: string[] = [];
+  for (const entry of getSourceEntries()) {
+    if (entry.isCss) {
+      for (const match of entry.raw.matchAll(/(?<![\w-])(font-size|font-weight|line-height|letter-spacing|font-family)\s*:\s*([^;}]+?)\s*(?:!important\s*)?[;}]/g)) {
+        const [, property, value] = match;
+        const isGlyph = property === 'font-size' && /^\d+px$/.test(value!) && /^\s*\/\* glyph \*\//.test(entry.raw.slice(match.index! + match[0].length));
+        if (!isGlyph && !TYPE_RULES[property!]!.test(value!)) offScale.push(`${entry.relative}: ${property}: ${value}`);
+      }
+    }
+    if (entry.isTs) {
+      for (const rawToken of findOffScaleTailwindTokens(strippedSource(entry))) {
+        offScale.push(`${entry.relative}: ${rawToken}`);
+      }
+    }
+  }
+  assert.deepEqual(offScale, []);
+});
+
+/*
+ * The mono role is the platform's monospaced face, which is wider and inkier than the interface
+ * face at the same size, and most platforms ship it in 400 and 700 alone, so a 600 lands on full
+ * bold. A data value at a reading size is regular and takes its hierarchy from ink and size; a
+ * title-sized or larger figure may be medium. Nothing in the mono role is heavier.
+ */
+test('data values in the mono role stay regular at reading sizes and medium above them', () => {
+  const heavy: string[] = [];
+  for (const entry of getSourceEntries()) {
+    if (entry.isCss) {
+      for (const [, selector, body] of entry.raw.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!body!.includes('var(--font-mono)')) continue;
+        const size = /font-size:\s*(?:var\(--text-(\w+)\)|(\d+)px)/.exec(body!);
+        const isLarge = Boolean(size?.[2]) || ['title', 'heading', 'figure', 'display'].includes(size?.[1] ?? '');
+        const weight = Number(/font-weight:\s*(\d+)/.exec(body!)?.[1] ?? 0);
+        if (weight > (isLarge ? 500 : 400)) heavy.push(`${entry.relative}: ${selector!.trim().split('\n').at(-1)} ${weight}`);
+      }
+    }
+    if (entry.isTs) {
+      for (const literal of findHeavyTailwindMonoLiterals(strippedSource(entry))) {
+        heavy.push(`${entry.relative}: ${literal}`);
+      }
+    }
+  }
+  assert.deepEqual(heavy, []);
+});
+
+/*
  * Edges are shadows. A neutral 1px stroke that encloses content is the edge shadow's job, so the
  * only ones left are glyphs: a ring drawn as a circle, a colour sample's outline, a table's grid.
  */
@@ -630,7 +885,12 @@ test('nothing encloses content with a neutral border', () => {
  * token in one palette and paints the wrong colour in every other.
  */
 const LIBRARY_PROPERTIES = new Set([
-  '--anchor-width', '--available-height', '--transform-origin', '--accordion-panel-height', '--collapsible-panel-height',
+  '--anchor-width',
+  '--available-height',
+  '--transform-origin',
+  '--accordion-panel-height',
+  '--collapsible-panel-height',
+  '--toast-swipe-movement-y',
 ]);
 
 test('every custom property the console reads is one it declares', () => {
@@ -1090,9 +1350,9 @@ test('chip primitives keep unified breathing room, centered icons, and unclipped
   assert.match(indexCss, /\.tag\.is-small\s+\.tag-icon\s*>\s*:is\(img,\s*svg,\s*\[data-remote-image\]\)\s*\{[^}]*max-height:\s*12px;/);
 
   // StatusLabel's ellipsizing text span and Combobox's chip LineSlot keep descender headroom inside overflow: hidden.
-  assert.match(indexCss, /\.status-label-text\s*\{[^}]*overflow:\s*hidden;[^}]*line-height:\s*1\.25;/);
+  assert.match(indexCss, /\.status-label-text\s*\{[^}]*overflow:\s*hidden;[^}]*line-height:\s*var\(--leading-tight\);/);
   const comboboxTsx = readStrippedSource('components/ui/combobox.tsx');
-  assert.equal((comboboxTsx.match(/<LineSlot className="leading-\[1\.25\]">\{renderChipLabel\(val\)\}<\/LineSlot>/g) ?? []).length, 2);
+  assert.equal((comboboxTsx.match(/<LineSlot className="leading-tight">\{renderChipLabel\(val\)\}<\/LineSlot>/g) ?? []).length, 2);
 
   // Secondary destructive buttons share the calm `--shadow-control` secondary material at rest and
   // reveal the WCAG-AA danger wash/ink when approached or open, never a bespoke red outline ring.
@@ -1129,3 +1389,79 @@ test('chip primitives keep unified breathing room, centered icons, and unclipped
   assert.match(indexCss, /code,\s*kbd,\s*samp,\s*pre\s*\{\s*font-family:\s*var\(--font-mono\);\s*\}/);
 });
 
+
+test('the platform stacks are chosen by platform family, Windows apart from macOS and Linux', () => {
+  assert.equal(fontPlatformOf({ userAgent: '', userAgentData: { platform: 'Windows' } }), 'windows');
+  assert.equal(fontPlatformOf({ userAgent: '', platform: 'Win32' }), 'windows');
+  assert.equal(fontPlatformOf({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }), 'windows');
+  // "Darwin" and "macOS" must not read as Windows.
+  assert.equal(fontPlatformOf({ userAgent: 'Darwin', platform: 'MacIntel' }), 'other');
+  assert.equal(fontPlatformOf({ userAgent: '', userAgentData: { platform: 'macOS' } }), 'other');
+  assert.equal(fontPlatformOf({ userAgent: '', platform: 'Linux x86_64' }), 'other');
+
+  const indexCss = readStrippedSource('index.css');
+  const declared = (selector: string, name: string) => {
+    const block = indexCss.split(selector)[1]?.split('}')[0] ?? '';
+    return block.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1].trim();
+  };
+  assert.equal(declared(':root {', '--font-system-ui'), '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif');
+  assert.equal(declared(':root {', '--font-system-mono'), 'ui-monospace, "SF Mono", Menlo, Consolas, monospace');
+  assert.equal(declared(":root[data-font-platform='windows'] {", '--font-system-ui'), '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif');
+  assert.equal(declared(":root[data-font-platform='windows'] {", '--font-system-mono'), '"Cascadia Mono", Consolas, "Microsoft YaHei UI", "Microsoft YaHei", monospace');
+  assert.doesNotMatch(indexCss, /Sarasa/);
+});
+
+test('every font role ends in its own platform stack, and an earlier release\'s choice still reads', () => {
+  assert.equal(fontStackFor(DEFAULT_FONT_ROLES.ui, 'ui', []), 'var(--font-system-ui)');
+  assert.equal(fontStackFor(DEFAULT_FONT_ROLES.mono, 'mono', []), 'var(--font-system-mono)');
+  assert.equal(fontStackFor('local:JetBrains Mono', 'mono', []), '"JetBrains Mono", var(--font-system-mono)');
+  const id = '0123456789abcdef0123456789abcdef';
+  assert.equal(fontStackFor(`font:${id}`, 'ui', undefined), `"omc-font-${id}", var(--font-system-ui)`);
+  assert.equal(fontStackFor(`font:${id}`, 'ui', []), 'var(--font-system-ui)');
+
+  // The retired bundled face returns to the default, as migration 074 also writes it.
+  assert.deepEqual(parseFontRoles({ ui: 'builtin:sarasa-mono', mono: 'builtin:sarasa-mono' }), DEFAULT_FONT_ROLES);
+  // A sans interface chosen before is now simply the default, and is no longer stored.
+  const legacySans = parseFontRoles({ ui: 'builtin:system-sans' });
+  assert.deepEqual(legacySans, DEFAULT_FONT_ROLES);
+  assert.deepEqual(serializeFontRoles(legacySans!), {});
+  assert.deepEqual(parseFontRoles({ ui: 'builtin:gone', mono: 'font:not-an-id' }), DEFAULT_FONT_ROLES);
+  for (const family of ['Inter', 'JetBrains Mono', '霞鹜文楷 GB (Screen)', 'Source Han Sans SC', 'Noto Sans CJK SC']) assert.ok(isLocalFamilyName(family), family);
+  for (const family of ['', ' Inter', 'a"b', 'a;b', 'a{b}', 'a\\b', 'a<b', 'x'.repeat(65)]) assert.ok(!isLocalFamilyName(family), family);
+});
+
+test('a family on one device is that device\'s own choice and never part of the shared one', () => {
+  // The shared preference reaches every device, so it cannot name a family only one of them has.
+  assert.deepEqual(parseFontRoles({ ui: 'local:Inter', mono: 'local:JetBrains Mono' }), DEFAULT_FONT_ROLES);
+
+  const shared = { ui: 'font:0123456789abcdef0123456789abcdef', mono: 'builtin:system-mono' };
+  const device = parseDeviceFonts({ mono: 'JetBrains Mono', ui: 'a"; color: red', extra: 'Inter' });
+  assert.deepEqual(device, { mono: 'JetBrains Mono' });
+  assert.deepEqual(withDeviceFonts(shared, device), { ui: shared.ui, mono: 'local:JetBrains Mono' });
+  assert.deepEqual(withDeviceFonts(shared, {}), shared);
+  // What is written back to the server is the shared choice alone.
+  assert.deepEqual(serializeFontRoles(shared), { ui: shared.ui });
+  assert.deepEqual(parseDeviceFonts('Inter'), {});
+});
+
+test('form controls apply semantic warning shadow tokens and preserve borderless keyboard focus', () => {
+  for (const rel of [
+    'components/ui/input.tsx',
+    'components/ui/textarea.tsx',
+    'components/ui/number-input.tsx',
+    'components/ui/select.tsx',
+    'components/ui/combobox.tsx',
+    'components/ui/autocomplete.tsx',
+  ]) {
+    const src = readStrippedSource(rel);
+    assert.match(src, /(?<![\w-])shadow-field-warning(?![\w-])/, `${rel} must use shadow-field-warning`);
+    assert.match(src, /(?<![\w-])shadow-field-warning-focus(?![\w-])/, `${rel} must use shadow-field-warning-focus`);
+    assert.doesNotMatch(src, /shadow-\[inset_0_0_0_1px_var\(--warn\)\]/, `${rel} must not hardcode warning shadow`);
+  }
+  const numberInputSrc = readStrippedSource('components/ui/number-input.tsx');
+  assert.match(numberInputSrc, /variant === 'borderless'[\s\S]*?bg-transparent shadow-none focus-within:shadow-field-focus/);
+
+  const fieldSrc = readStrippedSource('components/ui/field.tsx');
+  assert.match(fieldSrc, /data-invalid=\{error \? '' : undefined\}/);
+  assert.match(fieldSrc, /data-disabled=\{disabled \? '' : undefined\}/);
+});
