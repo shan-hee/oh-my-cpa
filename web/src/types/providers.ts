@@ -1,3 +1,5 @@
+import type { TrafficBucket } from './dashboard';
+
 export interface ClientAPIKeyItem {
   index: number;
   /** The key's display mask, or the key itself for a reader that opted in to the
@@ -28,6 +30,8 @@ export interface ClientKeyUsageItem {
   total_tokens: number;
   /** 0 when the window holds no matching record. */
   last_used_ms: number;
+  /** The same traffic on the response's `bucket_ms` grid, ascending, idle buckets omitted. */
+  buckets?: TrafficBucket[];
 }
 
 /** A present empty block opts in; omitted/null subfields inherit group values. */
@@ -154,6 +158,10 @@ export interface ProviderItem {
    *  http/https URL or absent. */
   website?: string;
   test_model?: string;
+  /** A stored account key reads this provider's balance (OpenRouter's management key). */
+  balance_key_configured?: boolean;
+  /** The stored account key's mask; the key itself is write-only. */
+  balance_key_mask?: string;
   prefix?: string;
   priority?: number;
   disable_cooling?: boolean;
@@ -211,8 +219,91 @@ export interface SaveProviderPayload {
   website?: string;
   /** Absent preserves the saved choice; empty selects automatic. */
   test_model?: string;
+  /** Write-only account key for the provider's balance: absent keeps the stored key, empty removes it. */
+  balance_key?: string;
   /** Authoritative for cooling, retry and error rules when present; `disable_cooling` is then ignored. */
   runtime_policy?: ProviderRuntimePolicy;
   /** Sets only the switches it names. */
   behavior?: ProviderBehavior;
 }
+
+export interface DeepSeekCurrencyBalance {
+  currency: string;
+  total_balance: string;
+  granted_balance: string;
+  topped_up_balance: string;
+}
+
+export interface DeepSeekBalance {
+  is_available: boolean;
+  balances: DeepSeekCurrencyBalance[];
+}
+
+/** OpenRouter account credits, read with the provider's stored management key. */
+export interface OpenRouterCredits {
+  total_credits: number;
+  total_usage: number;
+  remaining_credits: number;
+}
+
+/** One OpenCode Go usage limit: the share of it used (0-100) and when it resets. */
+export interface OpenCodeGoMeter {
+  used_percent: number;
+  is_limited: boolean;
+  resets_at_ms: number;
+}
+
+/** OpenCode Go's three limits, read with the connection's API key: 5-hour (rolling), weekly and monthly. */
+export interface OpenCodeGoUsage {
+  rolling: OpenCodeGoMeter;
+  weekly: OpenCodeGoMeter;
+  monthly: OpenCodeGoMeter;
+}
+
+export type ProviderKeyBalanceStatus = 'ok' | 'error' | 'unfetched';
+
+export interface ProviderKeyBalance {
+  key_index: number;
+  key_mask: string;
+  status: ProviderKeyBalanceStatus;
+  observed_at_ms?: number;
+  error?: string;
+  http_status?: number;
+  deepseek?: DeepSeekBalance;
+  openrouter?: OpenRouterCredits;
+  opencode_go?: OpenCodeGoUsage;
+}
+
+export interface ProviderBalanceItem {
+  provider_id: string;
+  official_provider: 'deepseek' | 'openrouter' | 'opencode' | string;
+  display_name: string;
+  base_url: string;
+  disabled?: boolean;
+  keys: ProviderKeyBalance[];
+}
+
+export interface ProviderBalancesResponse {
+  providers: ProviderBalanceItem[];
+  persist_error?: string;
+}
+
+export interface RefreshProviderBalanceKeyInput {
+  key_index?: number;
+  api_key: string;
+  proxy_url?: string;
+}
+
+export interface RefreshProviderBalancesPayload {
+  provider_id?: string;
+  provider_ids?: string[];
+  include_disabled?: boolean;
+  base_url?: string;
+  api_key?: string;
+  proxy_url?: string;
+  key_index?: number;
+  keys?: RefreshProviderBalanceKeyInput[];
+  /** A draft provider's account key, for a provider whose balance needs one (OpenRouter). */
+  balance_key?: string;
+}
+

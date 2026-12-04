@@ -4,9 +4,10 @@ import type { ProviderItem } from '../../types/providers';
 import type { TrafficBucket, WindowCredentialTraffic, WindowProviderTraffic } from '../../types/dashboard';
 import { type PluginOAuthLogos } from '../../types/pluginOAuthProviders';
 import { CREDENTIAL_PROVIDERS, getCredentialProviderMetadata, providerDisplayName } from '../../types/providerMetadata';
+import { formatMinuteSpan } from '../../utils/dateTimeFormat';
 
 export type ProviderKind = 'oauth' | 'ai_provider';
-export type ProviderManagementTarget = 'auth_files' | 'ai_providers';
+export type ProviderManagementTarget = 'auth_files' | 'api_connections';
 
 export interface AggregatedProvider extends BrandMark {
   /** Stable unique key for React lists, e.g. "oauth:codex", "traffic:vertex", or "configured:openai-compat-0" */
@@ -19,7 +20,7 @@ export interface AggregatedProvider extends BrandMark {
   name: string;
   /** Whether this is an OAuth channel or a non-OAuth provider/service-account channel */
   kind: ProviderKind;
-  /** Management route that owns this row's credentials (`/auth-files` vs `/ai-providers`).
+  /** Management route that owns this row's credentials (`/auth-files` vs `/api-connections`).
    *  File-backed credentials such as Vertex service accounts are managed under `/auth-files`
    *  even though they are not OAuth channels. */
   managementTarget: ProviderManagementTarget;
@@ -188,6 +189,24 @@ export function activityBlocks(buckets: readonly TrafficBucket[], fromMs: number
     closing.successRate = (Math.max(0, closing.total - closing.failure) / closing.total) * 100;
   }
   return blocks;
+}
+
+/** A window's bucket grid, which every row's activity strip is laid on, and each bucket's label. */
+export interface TrafficGrid {
+  fromMs: number;
+  toMs: number;
+  bucketMs: number;
+  labels: readonly string[];
+}
+
+/**
+ * trafficGrid resolves the grid a windowed read was answered on, once for every row that shares
+ * it; `undefined` when the read carries no grid, so no strip claims the rows sat idle.
+ */
+export function trafficGrid(fromMs: number, toMs: number, bucketMs: number, timeZone: string): TrafficGrid | undefined {
+  if (!(bucketMs > 0) || toMs <= fromMs) return undefined;
+  const labels = activityBlocks([], fromMs, toMs, bucketMs).map((block) => formatMinuteSpan(block.startMs, block.endMs, timeZone));
+  return { fromMs, toMs, bucketMs, labels };
 }
 
 export interface AggregateProvidersOptions {
@@ -603,7 +622,7 @@ export function aggregateProviders({
       providerId: cp.id,
       name,
       kind: isOAuth ? 'oauth' : 'ai_provider',
-      managementTarget: isOAuth ? 'auth_files' : 'ai_providers',
+      managementTarget: isOAuth ? 'auth_files' : 'api_connections',
       family: cp.family,
       ...mark,
       iconId: mark.iconId ?? '',
@@ -705,7 +724,7 @@ export function aggregateProviders({
       id: op.id,
       name,
       kind: isOAuth ? 'oauth' : 'ai_provider',
-      managementTarget: isOAuth ? 'auth_files' : 'ai_providers',
+      managementTarget: isOAuth ? 'auth_files' : 'api_connections',
       family: normId,
       ...mark,
       iconId: mark.iconId ?? '',
@@ -746,7 +765,7 @@ export function providerManagementPath(provider: Pick<AggregatedProvider, 'id' |
     return `/auth-files?provider=${encodeURIComponent(provider.id)}`;
   }
   const target = provider.providerId || provider.id;
-  return `/ai-providers?provider=${encodeURIComponent(target)}`;
+  return `/api-connections?provider=${encodeURIComponent(target)}`;
 }
 
 /** Compute high-level summary statistics from aggregated providers. */

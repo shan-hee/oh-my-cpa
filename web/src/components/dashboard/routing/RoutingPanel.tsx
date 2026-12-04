@@ -1,5 +1,5 @@
 import React from 'react';
-import clsx from 'clsx';
+import { cn } from '@/lib/utils';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -9,6 +9,10 @@ import { LoadFailure } from '../../feedback';
 import { useLiveRevision } from '../../../hooks/useLiveRevision';
 import { useProviderBranding } from '../../../hooks/useProviderBranding';
 import { useT } from '../../../i18n';
+import { resolveCacheRateReadout } from '../../../theme/cacheScale';
+import { resolveCountFlowReadout, resolveTokenFlowReadout, resolveTpsFlowReadout } from '../../../types/tokenDisplay';
+import { useTokenDisplayStyle } from '../../../types/tokenDisplayContext';
+import { RollingNumber, RollingNumberGroup } from '../RollingNumber';
 import { useIsRouteActive, useIsRoutePollingActive } from '../../../performance/routeContract';
 import { EVENT_AUTO_REFRESH_MS } from '../../../types/usageEventCadence';
 import type { UsageEvent } from '../../../types/usageEvents';
@@ -21,6 +25,8 @@ import {
   newestRecordIdOf,
   pruneRoutingRecords,
   routesFinishedSince,
+  routingPulse,
+  type RoutingPulse,
   type RoutingTopology,
   type UsageRoutingCooldown,
   type UsageRoutingResponse,
@@ -49,11 +55,33 @@ export interface RoutingWindow {
   after?: number;
 }
 
-/** A sentence with its figure set in the reading ink: the figure stands where `\u0000` stands. */
-function renderRate(sentence: string, figure: string): React.ReactNode {
-  const [before, after = ''] = sentence.split('\u0000');
-  return <>{before}<b>{figure}</b>{after}</>;
-}
+/**
+ * The minute's four live figures, set in one well at the card's head: what came in, how much it
+ * carried, how fast it streamed back and how much of its prompt the cache served. Each rolls to its
+ * next reading as the window moves.
+ */
+const RoutingPulseReadout = React.memo(function RoutingPulseReadout({ requests, pulse }: { requests: number; pulse: RoutingPulse }) {
+  const t = useT();
+  const { style } = useTokenDisplayStyle();
+  const stats = [
+    { key: 'requests', label: t('routing.pulse_requests'), readout: resolveCountFlowReadout(requests) },
+    { key: 'tokens', label: t('routing.pulse_tokens'), readout: resolveTokenFlowReadout(pulse.tokens, style) },
+    { key: 'tps', label: t('routing.pulse_tps'), readout: resolveTpsFlowReadout(pulse.tps) },
+    { key: 'cache', label: t('routing.pulse_cache'), readout: resolveCacheRateReadout(pulse.cacheRate) },
+  ];
+  return (
+    <dl className={styles['pulse']} aria-label={t('routing.pulse_window')} data-testid="routing-pulse">
+      <RollingNumberGroup>
+        {stats.map((stat) => (
+          <div key={stat.key} className={styles['pulse-stat']} data-testid={`routing-pulse-${stat.key}`}>
+            <dt className={styles['pulse-label']}>{stat.label}</dt>
+            <dd className={styles['pulse-value']}><RollingNumber readout={stat.readout} /></dd>
+          </div>
+        ))}
+      </RollingNumberGroup>
+    </dl>
+  );
+});
 
 /**
  * When the reader last started seeing the page (browser clock): `Infinity` while it is hidden, so
@@ -277,10 +305,16 @@ export const RoutingPanel = React.memo(function RoutingPanel() {
   }, [read, queryClient, refetchRouting, shownSinceRef]);
 
   const nowMs = useExpiryClock(rolling, isRouteActive);
-  const topology = React.useMemo<RoutingTopology | undefined>(
-    () => (rolling ? buildRoutingTopology(liveRecords(rolling.records, nowMs, rolling.windowMs), rolling.cooldowns, nowMs) : undefined),
+  const { tpsMode } = useTokenDisplayStyle();
+  const live = React.useMemo(
+    () => (rolling ? liveRecords(rolling.records, nowMs, rolling.windowMs) : undefined),
     [rolling, nowMs],
   );
+  const topology = React.useMemo<RoutingTopology | undefined>(
+    () => (live && rolling ? buildRoutingTopology(live, rolling.cooldowns, nowMs) : undefined),
+    [live, rolling, nowMs],
+  );
+  const pulse = React.useMemo(() => (live ? routingPulse(live, tpsMode) : undefined), [live, tpsMode]);
 
   const {
     credentials,
@@ -301,22 +335,18 @@ export const RoutingPanel = React.memo(function RoutingPanel() {
   const isEmpty = topology !== undefined && topology.requests === 0;
 
   return (
-    <Panel className={clsx('dashboard-tile', styles['panel'])} data-testid="dashboard-routing">
+    <Panel className={cn('dashboard-tile', styles['panel'])} data-testid="dashboard-routing">
       <div className={styles['head']}>
         <span className={styles['title']}>
           <span className="tile-label">{t('routing.title')}</span>
           <Tooltip title={t(isLive ? 'events.live_pushed' : 'events.live_polling')}>
             <span className={styles['live']} data-testid="routing-live">
-              <span className={clsx(styles['live-dot'], isLive && styles['live-dot-on'])} aria-hidden="true" />
+              <span className={cn(styles['live-dot'], isLive && styles['live-dot-on'])} aria-hidden="true" />
               {t(isLive ? 'routing.live' : 'routing.polling')}
             </span>
           </Tooltip>
         </span>
-        {topology && (
-          <span className={styles['rate']} data-testid="routing-rate">
-            {renderRate(t('routing.rate', { count: '\u0000' }), topology.requests.toLocaleString())}
-          </span>
-        )}
+        {topology && pulse && <RoutingPulseReadout requests={topology.requests} pulse={pulse} />}
       </div>
 
       {routing.isError && (

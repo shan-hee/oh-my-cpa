@@ -1,5 +1,6 @@
 import type { MessageKey } from '../i18n/catalog';
 import { useTimeZone } from '../utils/TimeZoneProvider';
+import { trafficGrid as resolveTrafficGrid } from '../components/dashboard/dashboardProvidersLogic';
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Field } from '@/components/ui/field';
@@ -403,6 +404,13 @@ export const ApiKeysPage: React.FC = () => {
   // Traffic is joined by fingerprint, which the key read carries; until both are in, a use tile
   // would count every key as idle.
   const isUsageKnown = Boolean(usageQuery.data && keysQuery.data);
+  // The grid every key's strip is laid on; a phone lists cards without one.
+  const usageWindow = usageQuery.data?.window;
+  const usageBucketMs = usageQuery.data?.bucket_ms ?? 0;
+  const trafficGrid = React.useMemo(
+    () => (usageWindow && !isPhone ? resolveTrafficGrid(usageWindow.from, usageWindow.to, usageBucketMs, timeZone) : undefined),
+    [usageWindow, usageBucketMs, isPhone, timeZone],
+  );
   const overview = summarizeKeys(records, useFilter, searchQuery, isUsageKnown);
   const isFiltered = useFilter !== 'all' || searchQuery.trim() !== '';
   const isBlocked = keysQuery.isError && !keysQuery.data;
@@ -520,6 +528,7 @@ export const ApiKeysPage: React.FC = () => {
         isLoading={keysQuery.isPending}
         isBlocked={isBlocked}
         isUsageKnown={isUsageKnown}
+        trafficGrid={trafficGrid}
         emptyText={keyCount > 0 ? t('keys.search_empty') : t('keys.empty_title')}
         formatTime={formatUsageTime}
         isBusy={false}
@@ -530,7 +539,7 @@ export const ApiKeysPage: React.FC = () => {
       />
 
       {/* One editor for both of a key's editable parts: the secret CPA authenticates it with,
-          and the name this console shows it by. It is a side panel, as the provider editor is. */}
+          and the name this console shows it by. */}
       <AppDrawer
         widthKey="api_key_editor"
         title={isEditing ? t('keys.modal_title_edit') : t('keys.modal_title_add')}
@@ -552,7 +561,7 @@ export const ApiKeysPage: React.FC = () => {
           </>
         )}
       >
-        {/* The provider editor's form: the name a reader knows the key by, then the secret, with
+        {/* The display name comes before the secret, with
             the two actions that produce and take it beside the field. */}
         <div>
           <Field label={t('keys.col_name')} htmlFor="gateway-key-alias">
@@ -588,7 +597,7 @@ export const ApiKeysPage: React.FC = () => {
                   setIsKeyVisible(true);
                 }}
               />
-              <CopyButton size="middle" text={keyInput.trim()} label={t('cfg.api_keys_copy')} disabled={!keyInput.trim()} />
+              <CopyButton size="default" text={keyInput.trim()} label={t('cfg.api_keys_copy')} disabled={!keyInput.trim()} />
             </div>
           </Field>
           {isValueChanged && (

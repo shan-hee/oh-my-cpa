@@ -5,8 +5,8 @@ import { StatusLabel } from '../common/StatusLabel';
 import type { MessageKey } from '../../i18n/catalog';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Field } from '@/components/ui/field';
-import { Table } from '@/components/ui/table';
-import { Tabs } from '@/components/ui/tabs';
+import { DataTable } from '@/components/common/DataTable';
+import { DeclarativeTabs } from '@/components/common/DeclarativeTabs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -631,8 +631,8 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
           style={{ marginBottom: 12 }}
         />
         <FilterTransition itemKeys={filteredModels.map((model) => model.id)}>
-          <Table<ManagementAuthFileModel>
-            size="small"
+          <DataTable<ManagementAuthFileModel>
+            size="sm"
             rowKey="id"
             pagination={false}
             components={{ body: { row: ModelTableRow } }}
@@ -757,7 +757,7 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
               </div>
             </dl>
           </header>
-          <Tabs
+          <DeclarativeTabs
             activeKey={activeSection}
             onChange={(key) => setActiveSection(key as typeof activeSection)}
             items={[

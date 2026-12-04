@@ -161,6 +161,28 @@ operator-selected proxy. HTTPS and allowed IP-literal endpoints keep their exist
 proxy behavior. These server-side requests are separate from optional plugin logos,
 which browsers load as images rather than through an OMC outbound proxy.
 
+Official balance checks send credentials directly from OMC only to hardcoded official
+HTTPS endpoints with same-origin redirect guards and fixed local diagnostics: DeepSeek's
+`https://api.deepseek.com/user/balance` and OpenCode Go's
+`https://opencode.ai/inference/go/v1/usage` (Go lanes only, not Zen) with each provider
+API key, and OpenRouter's
+`https://openrouter.ai/api/v1/credits` with an OpenRouter management key. The management
+key is account-level and never serves requests, so it is not a CPA field: OMC stores it
+per provider row, sealed with the instance cipher in a positional overlay that moves with
+the row's other metadata, and accepts it write-only (a read reports only that it is set
+and, in the key-management projection, its mask). OpenRouter's balance stays off until
+that key is stored. Only authenticated console administrators may invoke these checks;
+the public demo refuses live refreshes. Stored refreshes follow the stored route
+(`direct`/`none`, an explicit `proxy_url`, or OMC's inherited outbound proxy policy; the
+management key always takes the inherited policy), while request-supplied `proxy_url`
+overrides are permitted only alongside administrator-supplied draft credentials. Cached
+observations are keyed by HMAC fingerprints covering the provider, key, and resolved
+effective route, so changing the deployment outbound policy invalidates inherited
+readings without disturbing explicit per-key routes. Disabled connections are omitted
+from default cached balance listings (`GET`) unless a single connection is requested
+by `provider_id`, and are skipped or refused (`409 provider_disabled`) on stored
+balance refreshes (`POST`) unless `include_disabled: true` is specified.
+
 ### Agent and MCP
 
 The [capability executor](../agent-capabilities.md) owns authorization, approval and audit

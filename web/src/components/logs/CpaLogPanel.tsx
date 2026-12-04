@@ -3,7 +3,7 @@ import { MetaLine } from '../common/MetaLine';
 import { formatGatewayTimestamp } from '../../utils/time';
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { Tabs } from '@/components/ui/tabs';
+import { DeclarativeTabs } from '@/components/common/DeclarativeTabs';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Segmented } from '@/components/ui/segmented';
@@ -21,7 +21,7 @@ import {
 } from '../icons';
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import dayjs from '../../utils/time';
-import type { ColumnsType } from '@/components/ui/table';
+import type { ColumnsType } from '@/components/common/DataTable';
 import { api, apiErrorCode, ApiError, describeError } from '../../api/client';
 import { useT } from '../../i18n';
 import { useLogTail } from '../../hooks/useLogTail';
@@ -220,7 +220,7 @@ const ErrorLogFiles: React.FC<{ onView: (file: ErrorLogFile) => void }> = ({ onV
       isLoading={false}
       emptyText={t('logs.errors_empty')}
       phone={{ identity: 'name', actions: ['actions'] }}
-      tableProps={{ size: 'small' }}
+      tableProps={{ size: 'sm' }}
     />
   );
 };
@@ -550,8 +550,8 @@ export const CpaLogPanel: React.FC = () => {
             </div>
           )}
 
-          <Tabs
-            size="small"
+          <DeclarativeTabs
+            size="sm"
             activeKey={tab}
             onChange={(key) => setTab(key as 'tail' | 'errors')}
             items={[

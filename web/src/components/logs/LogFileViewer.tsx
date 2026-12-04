@@ -104,7 +104,7 @@ export const LogFileViewer: React.FC<LogFileViewerProps> = ({ target, onClose })
       ) : loaded ? <span className={styles['viewer-meta']}>{formatBytes(loaded.blob.size)}</span> : undefined}
       footer={(
         <>
-          <CopyButton showLabel size="middle" text={loaded?.text ?? ''} disabled={!loaded?.text} />
+          <CopyButton showLabel size="default" text={loaded?.text ?? ''} disabled={!loaded?.text} />
           <Button
             variant="primary"
             icon={<DownloadOutlined />}

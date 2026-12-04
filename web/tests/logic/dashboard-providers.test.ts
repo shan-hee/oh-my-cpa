@@ -22,7 +22,8 @@ import {
   type DashboardTailResponse,
 } from '../../src/types/dashboard';
 import { formatCompareWindowBounds } from '../../src/types/insightsFormat';
-import { buildModelTrendTooltipRows } from '../../src/charts/modelTrendData';
+import { buildModelTrendColumns, buildModelTrendTooltipRows } from '../../src/charts/modelTrendData';
+import type { DashboardModelUsage } from '../../src/types/dashboardModels';
 import { test } from 'vitest';
 
 test('dashboard providers', () => {
@@ -732,7 +733,7 @@ test('dashboard providers', () => {
     })),
     [
       { key: 'traffic:gemini', kind: 'ai_provider', protocol: undefined, path: '/auth-files?provider=gemini', credentials: 1, total: 12 },
-      { key: 'configured:gemini-0', kind: 'ai_provider', protocol: 'Gemini Generate Content', path: '/ai-providers?provider=gemini-0', credentials: 1, total: 5 },
+      { key: 'configured:gemini-0', kind: 'ai_provider', protocol: 'Gemini Generate Content', path: '/api-connections?provider=gemini-0', credentials: 1, total: 5 },
     ],
   );
 
@@ -754,7 +755,7 @@ test('dashboard providers', () => {
   assert.equal(vertexMixed.length, 2, 'Vertex API key and Vertex service account each keep one row');
   assert.equal(vertexApiKeyRow?.credentials, 1);
   assert.equal(vertexApiKeyRow?.disabled, false, 'a disabled Vertex service account must not disable the API key');
-  assert.equal(vertexApiKeyRow && providerManagementPath(vertexApiKeyRow), '/ai-providers?provider=vertex-0');
+  assert.equal(vertexApiKeyRow && providerManagementPath(vertexApiKeyRow), '/api-connections?provider=vertex-0');
   assert.equal(vertexFileRow?.kind, 'ai_provider', 'a Vertex service account is not labelled as OAuth');
   assert.equal(vertexFileRow?.protocol, undefined, 'a Vertex service account does not carry an OAuth protocol label');
   assert.equal(vertexFileRow?.managementTarget, 'auth_files', 'a Vertex service account is managed under auth files');
@@ -1161,6 +1162,16 @@ test('dashboard adaptive calendar tail healing and pace comparisons', () => {
     (ms) => new Date(ms).getUTCFullYear(),
   );
   assert.equal(crossYearBounds.from, 'YYYY-MM-DD HH:mm:2025-12-31T00:00');
+});
+
+test('model trend columns stack the ranking in rank order on one shared bucket grid', () => {
+  const group = (model: string, folded: boolean, series: Array<[number, number]>) =>
+    ({ model, folded, tokens: 0, requests: 0, priced_requests: 0, series: series.map(([t, tokens]) => ({ t, tokens })) }) as DashboardModelUsage;
+  const columns = buildModelTrendColumns([
+    group('opus', false, [[2000, 5], [1000, 7]]),
+    group('', true, [[3000, 1]]),
+  ]);
+  assert.deepEqual(columns, { buckets: [1000, 2000, 3000], values: [[7, 0], [5, 0], [0, 1]] });
 });
 
 test('model trend tooltip honors the console token unit style', () => {

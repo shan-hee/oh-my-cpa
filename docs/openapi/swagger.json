@@ -4028,7 +4028,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Return observed request counts and last-use timestamps grouped by client key fingerprint.",
+        "description": "Return observed request counts, last-use timestamps and per-bucket activity grouped by client key fingerprint.",
         "produces": [
           "application/json"
         ],
@@ -7497,6 +7497,143 @@
         }
       }
     },
+    "/v1/management/providers/balances": {
+      "get": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Return the latest cached balance and usage-limit observations for enabled official DeepSeek and OpenCode Go providers and enabled OpenRouter providers with a stored management key (or a single named provider including disabled ones), without making outbound requests to those providers.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Providers"
+        ],
+        "summary": "List cached official provider balances",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Optional provider ID to read cached balance for a single provider, including disabled connections",
+            "name": "provider_id",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.ProviderBalancesResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/providers/balances/refresh": {
+      "post": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Query DeepSeek's balance API or OpenCode Go's usage API with a provider's API keys, or OpenRouter's credits API with its stored management key, for enabled stored providers or an unsaved draft in the editor. Disabled stored providers are skipped or refused unless include_disabled is true.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Providers"
+        ],
+        "summary": "Refresh official provider balances",
+        "parameters": [
+          {
+            "description": "Optional stored provider ID(s) or unsaved draft credentials",
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/api.RefreshProviderBalancesRequestDTO"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.ProviderBalancesResponseDTO"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
     "/v1/management/providers/probe": {
       "post": {
         "security": [
@@ -9159,7 +9296,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Proxy and cache a public leaderboard for any supported board (overall, usage, cache, success, ttft) and period (today, yesterday, week, month, year, all).",
+        "description": "Proxy and cache a public leaderboard for any supported board (cost, usage, cache, success, ttft) and period (today, yesterday, week, month, year, all).",
         "produces": [
           "application/json"
         ],
@@ -9170,7 +9307,7 @@
         "parameters": [
           {
             "type": "string",
-            "description": "Leaderboard type (overall|usage|cache|success|ttft)",
+            "description": "Leaderboard type (cost|usage|cache|success|ttft)",
             "name": "board",
             "in": "query"
           },
@@ -15900,6 +16037,13 @@
     "api.ClientKeyUsageDTO": {
       "type": "object",
       "properties": {
+        "buckets": {
+          "description": "Buckets is the same traffic on the response's `bucket_ms` grid, ascending; only buckets\nthat served a request are sent, so an absent bucket is an idle one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.dashboardTrafficBucket"
+          }
+        },
         "failed": {
           "type": "integer"
         },
@@ -15920,6 +16064,10 @@
     "api.ClientKeyUsageResponseDTO": {
       "type": "object",
       "properties": {
+        "bucket_ms": {
+          "description": "BucketMS is the activity grid each key's buckets sit on; zero when the buckets could not be\nread, in which case every key's buckets are empty rather than claiming an idle window.",
+          "type": "integer"
+        },
         "usage": {
           "type": "array",
           "items": {
@@ -16362,6 +16510,37 @@
           "type": "boolean"
         },
         "secret": {
+          "type": "string"
+        }
+      }
+    },
+    "api.DeepSeekBalanceDTO": {
+      "type": "object",
+      "properties": {
+        "balances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.DeepSeekCurrencyBalanceDTO"
+          }
+        },
+        "is_available": {
+          "type": "boolean"
+        }
+      }
+    },
+    "api.DeepSeekCurrencyBalanceDTO": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "granted_balance": {
+          "type": "string"
+        },
+        "topped_up_balance": {
+          "type": "string"
+        },
+        "total_balance": {
           "type": "string"
         }
       }
@@ -17175,6 +17354,48 @@
         }
       }
     },
+    "api.OpenCodeGoMeterDTO": {
+      "type": "object",
+      "properties": {
+        "is_limited": {
+          "type": "boolean"
+        },
+        "resets_at_ms": {
+          "type": "integer"
+        },
+        "used_percent": {
+          "type": "integer"
+        }
+      }
+    },
+    "api.OpenCodeGoUsageDTO": {
+      "type": "object",
+      "properties": {
+        "monthly": {
+          "$ref": "#/definitions/api.OpenCodeGoMeterDTO"
+        },
+        "rolling": {
+          "$ref": "#/definitions/api.OpenCodeGoMeterDTO"
+        },
+        "weekly": {
+          "$ref": "#/definitions/api.OpenCodeGoMeterDTO"
+        }
+      }
+    },
+    "api.OpenRouterCreditsDTO": {
+      "type": "object",
+      "properties": {
+        "remaining_credits": {
+          "type": "number"
+        },
+        "total_credits": {
+          "type": "number"
+        },
+        "total_usage": {
+          "type": "number"
+        }
+      }
+    },
     "api.PatchProviderStatusResponseDTO": {
       "type": "object",
       "properties": {
@@ -17799,6 +18020,46 @@
         }
       }
     },
+    "api.ProviderBalanceItemDTO": {
+      "type": "object",
+      "properties": {
+        "base_url": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.ProviderKeyBalanceDTO"
+          }
+        },
+        "official_provider": {
+          "type": "string"
+        },
+        "provider_id": {
+          "type": "string"
+        }
+      }
+    },
+    "api.ProviderBalancesResponseDTO": {
+      "type": "object",
+      "properties": {
+        "persist_error": {
+          "type": "string"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.ProviderBalanceItemDTO"
+          }
+        }
+      }
+    },
     "api.ProviderBehaviorDTO": {
       "type": "object",
       "properties": {
@@ -17903,6 +18164,13 @@
             "type": "string"
           }
         },
+        "balance_key_configured": {
+          "description": "BalanceKeyConfigured reports a stored account key the provider's balance is read with\n(OpenRouter's management key). The key is write-only: a save sets or clears it, and a\nread reports only that it exists and, in the key-management projection, its mask.",
+          "type": "boolean"
+        },
+        "balance_key_mask": {
+          "type": "string"
+        },
         "base_url": {
           "type": "string"
         },
@@ -17983,6 +18251,38 @@
         },
         "website": {
           "description": "Website is the provider's own homepage. It is Oh My CPA management metadata\nrather than a CPA configuration field - CPA has nowhere to put it - so it is\nstored beside the display name and joined on the same positional id. Only an\nabsolute http/https URL is ever reported, because the list renders it as a\nlink.",
+          "type": "string"
+        }
+      }
+    },
+    "api.ProviderKeyBalanceDTO": {
+      "type": "object",
+      "properties": {
+        "deepseek": {
+          "$ref": "#/definitions/api.DeepSeekBalanceDTO"
+        },
+        "error": {
+          "type": "string"
+        },
+        "http_status": {
+          "type": "integer"
+        },
+        "key_index": {
+          "type": "integer"
+        },
+        "key_mask": {
+          "type": "string"
+        },
+        "observed_at_ms": {
+          "type": "integer"
+        },
+        "opencode_go": {
+          "$ref": "#/definitions/api.OpenCodeGoUsageDTO"
+        },
+        "openrouter": {
+          "$ref": "#/definitions/api.OpenRouterCreditsDTO"
+        },
+        "status": {
           "type": "string"
         }
       }
@@ -18476,29 +18776,6 @@
         }
       }
     },
-    "api.RankingLeaderboardDetailsDTO": {
-      "type": "object",
-      "properties": {
-        "cache_read_rate": {
-          "type": "string"
-        },
-        "latency_mean_ms": {
-          "type": "string"
-        },
-        "request_count": {
-          "type": "string"
-        },
-        "success_rate": {
-          "type": "string"
-        },
-        "total_tokens": {
-          "type": "string"
-        },
-        "ttft_mean_ms": {
-          "type": "string"
-        }
-      }
-    },
     "api.RankingLeaderboardEntryDTO": {
       "type": "object",
       "properties": {
@@ -18511,13 +18788,11 @@
         "client_id": {
           "type": "string"
         },
-        "details": {
-          "$ref": "#/definitions/api.RankingLeaderboardDetailsDTO"
-        },
         "display_name": {
           "type": "string"
         },
         "metric": {
+          "description": "Metric is the board's reading as a decimal string: USD on cost, tokens on usage, a percent\non cache, points on success and milliseconds on ttft.",
           "type": "string"
         },
         "rank": {
@@ -18730,6 +19005,59 @@
         },
         "reporting_enabled": {
           "type": "boolean"
+        }
+      }
+    },
+    "api.RefreshProviderBalanceKeyInputDTO": {
+      "type": "object",
+      "properties": {
+        "api_key": {
+          "type": "string"
+        },
+        "key_index": {
+          "type": "integer"
+        },
+        "proxy_url": {
+          "type": "string"
+        }
+      }
+    },
+    "api.RefreshProviderBalancesRequestDTO": {
+      "type": "object",
+      "properties": {
+        "api_key": {
+          "type": "string"
+        },
+        "balance_key": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "include_disabled": {
+          "description": "IncludeDisabled permits querying a disabled stored provider, used for manual checks inside the editor drawer.",
+          "type": "boolean"
+        },
+        "key_index": {
+          "type": "integer"
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.RefreshProviderBalanceKeyInputDTO"
+          }
+        },
+        "provider_id": {
+          "type": "string"
+        },
+        "provider_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "proxy_url": {
+          "type": "string"
         }
       }
     },
@@ -18970,6 +19298,10 @@
       "type": "object",
       "properties": {
         "api_key": {
+          "type": "string"
+        },
+        "balance_key": {
+          "description": "BalanceKey is the account key the provider's balance is read with (OpenRouter's\nmanagement key), stored sealed by Oh My CPA and never written to CPA. It is\nwrite-only: nil keeps the stored key, a present empty string removes it.",
           "type": "string"
         },
         "base_url": {
@@ -22769,6 +23101,10 @@
         "oauth_provider": {
           "type": "string"
         },
+        "organization_type": {
+          "description": "Known Claude organization type from CPA's credential snapshot.",
+          "type": "string"
+        },
         "priority": {
           "type": "integer"
         },
@@ -22780,6 +23116,10 @@
         },
         "quota": {
           "$ref": "#/definitions/api.managementQuotaObservation"
+        },
+        "rate_limit_tier": {
+          "description": "Known Claude rate-limit tier from CPA's credential snapshot.",
+          "type": "string"
         },
         "recent_requests": {
           "type": "array",
@@ -23610,6 +23950,12 @@
         "completion_price_per_1m": {
           "type": "number"
         },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
+        },
         "match_kind": {
           "type": "string"
         },
@@ -23662,6 +24008,12 @@
         },
         "completion_price_per_1m": {
           "type": "number"
+        },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
         },
         "match_kind": {
           "type": "string"
@@ -23881,6 +24233,12 @@
         "context_length": {
           "type": "integer"
         },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
+        },
         "id": {
           "type": "string"
         },
@@ -23926,6 +24284,12 @@
         },
         "completion_price_per_1m": {
           "type": "number"
+        },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
         },
         "match_kind": {
           "type": "string"
@@ -26596,6 +26960,12 @@
         },
         "completion_price_per_1m": {
           "type": "number"
+        },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
         },
         "match_kind": {
           "type": "string"

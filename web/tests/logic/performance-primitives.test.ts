@@ -40,8 +40,21 @@ import {
 import { getIdentityDirectoryProjection } from '../../src/hooks/useIdentityDirectory.ts';
 import type { IdentityDirectoryResponse } from '../../src/types/identityDirectory.ts';
 import { dashboardWidgetSpec } from '../../src/types/dashboardLayout.ts';
-import { isDiscreteWheel, keyScrollFor, pageDistance, type WheelSample } from '../../src/utils/scrollSmoothing.ts';
+import { isDiscreteWheel, keyScrollFor, pageDistance, routeWheel, WHEEL_LATCH_MS, type WheelSample } from '../../src/utils/scrollSmoothing.ts';
 import { isSameDrawing } from '../../src/charts/useChartMorph.ts';
+import {
+  columnAt,
+  columnBox,
+  evenTickIndices,
+  fitTicks,
+  layoutColumns,
+  niceAxis,
+  readoutLeft,
+  dockedReadoutLeft,
+  segmentAt,
+  stepColumn,
+  stepSegment,
+} from '../../src/charts/stackedColumns.ts';
 import { isSameReadout } from '../../src/components/dashboard/RollingNumber.tsx';
 import { PAGE_SKELETON_REGISTRY } from '../../src/components/common/PageLoading.tsx';
 import {
@@ -54,6 +67,7 @@ import {
 import { readTrendsView, trendsQuotaParams } from '../../src/pages/trends/trendsLogic.ts';
 import { buildNavGroupSpecs } from '../../src/types/sidebarNav.ts';
 import { dashboardHeatmapSwr } from '../../src/components/dashboard/dashboardQueries.ts';
+import { createVisibleClock } from '../../src/types/visibleClock.ts';
 
 test('frame scheduler separates priority tiers across slices, caps per-slice jobs, and yields across frames', () => {
   let clock = 0;
@@ -574,6 +588,30 @@ test('isDiscreteWheel recognizes mouse notches at 1x and fractional HiDPI scales
   assert.equal(isDiscreteWheel(makeWheelSample({ ctrlKey: true }), { isApple: false, devicePixelRatio: 1 }), false);
 });
 
+test('a turning wheel stays with the scroller it started on until it pauses or leaves it', () => {
+  // The page contains the list; the pointer is over the list in every case but the last.
+  const route = (
+    latch: { scroller: string; at: number } | null,
+    timeStamp: number,
+    { canMove = ['page', 'list'], over = ['page', 'list'] }: { canMove?: string[]; over?: string[] } = {},
+  ) => routeWheel(latch, timeStamp, {
+    isOver: (scroller) => over.includes(scroller),
+    canMove: (scroller) => canMove.includes(scroller),
+    nearest: () => ['list', 'page'].find((scroller) => over.includes(scroller) && canMove.includes(scroller)) ?? null,
+  });
+
+  // A page scroll crossing the list carries on moving the page.
+  assert.deepEqual(route({ scroller: 'page', at: 1000 }, 1100), { kind: 'latched', scroller: 'page' });
+  // A spin that ran the list to its end stops there rather than carrying on into the page.
+  assert.deepEqual(route({ scroller: 'list', at: 1000 }, 1100, { canMove: ['page'] }), { kind: 'hold', scroller: 'list' });
+  // After a pause the wheel starts afresh from what is under the pointer: the list, or past its end the page.
+  assert.deepEqual(route({ scroller: 'page', at: 1000 }, 1000 + WHEEL_LATCH_MS), { kind: 'fresh', scroller: 'list' });
+  assert.deepEqual(route({ scroller: 'list', at: 1000 }, 1000 + WHEEL_LATCH_MS, { canMove: ['page'] }), { kind: 'fresh', scroller: 'page' });
+  // A pointer that has left the bound scroller has started a new scroll as well.
+  assert.deepEqual(route({ scroller: 'list', at: 1000 }, 1100, { over: ['page'] }), { kind: 'fresh', scroller: 'page' });
+  assert.deepEqual(route(null, 1000, { canMove: [] }), { kind: 'none' });
+});
+
 test('pageDistance and keyScrollFor step by the unoccluded scroller height when scroll-padding-bottom is present', () => {
   // With clientHeight = 700 and 200px occluded by the expanded header, only 500px of rows are visible:
   // PageDown steps 460px (500 - 40) rather than 660px (700 - 40), so no rows are skipped.
@@ -968,6 +1006,88 @@ test('a chart redraws for a new dataset, not for a parent re-render that only re
   assert.equal(isSameDrawing(drawn, { ...drawn, onSelect: undefined }), false);
 });
 
+test('stacked columns keep one segment per series, end at their totals and read on a round axis', () => {
+  const [busy, quiet, empty] = layoutColumns([[2, 0, 6], [0, 1, 0], [null, 0, 0]], 8);
+  // A series with nothing in a column keeps a zero-height slot where it would start, so it can ease.
+  assert.deepEqual(busy!.segments, [
+    { y: 0, h: 0.25, isCap: false },
+    { y: 0.25, h: 0, isCap: false },
+    { y: 0.25, h: 0.75, isCap: true },
+  ]);
+  assert.equal(busy!.top, 1);
+  assert.deepEqual(quiet!.segments.map((segment) => segment.isCap), [false, true, false]);
+  assert.equal(empty!.top, 0);
+  assert.equal(empty!.segments.some((segment) => segment.isCap), false);
+
+  // Beside a model carrying the bucket, thin shares are not drawn as hairlines; the segment beneath
+  // draws their height, so the column still ends at its total and no hole opens where they sat. A
+  // bucket made only of thin shares still draws its largest, standing on the baseline.
+  const [dominated, faint, split] = layoutColumns([[96, 1, 0.5, 2.5], [0.25, 0.5, 0], [1, 40, 2, 50]], 100, 0.03);
+  assert.deepEqual(dominated!.segments.map((segment) => segment.h), [1, 0, 0, 0]);
+  assert.deepEqual(dominated!.segments.map((segment) => segment.isCap), [true, false, false, false]);
+  assert.equal(dominated!.top, 1);
+  assert.deepEqual(faint!.segments.map((segment) => [segment.y, segment.h]), [[0, 0], [0, 0.0075], [0.0075, 0]]);
+  assert.equal(faint!.segments[1]!.isCap, true);
+  assert.deepEqual(split!.segments.map((segment) => [segment.y, segment.h]), [[0, 0], [0, 0.43], [0.43, 0], [0.43, 0.5]]);
+  assert.equal(split!.top, 0.93);
+
+  assert.deepEqual(niceAxis(4_300_000), { max: 6_000_000, ticks: [0, 2_000_000, 4_000_000, 6_000_000] });
+  assert.deepEqual(niceAxis(9.2), { max: 10, ticks: [0, 2.5, 5, 7.5, 10] });
+  assert.deepEqual(niceAxis(0), { max: 1, ticks: [0] });
+
+  assert.deepEqual(evenTickIndices(24, 8), [0, 4, 8, 12, 16, 20, 23]);
+  assert.deepEqual(evenTickIndices(30, 8), [0, 5, 10, 15, 20, 25, 29]);
+  assert.deepEqual(evenTickIndices(8, 8), [0, 1, 2, 3, 4, 5, 6, 7]);
+  // The last label takes the place of one that would sit within half a step of it.
+  assert.deepEqual(evenTickIndices(8, 7), [0, 2, 4, 7]);
+  assert.deepEqual(evenTickIndices(1, 4), [0]);
+  // A narrow plot keeps every so many of the chosen labels; an unmeasured one keeps them all.
+  const hours = [0, 3, 6, 9, 12, 15, 18, 21];
+  assert.deepEqual(fitTicks(hours, 1200), hours);
+  assert.deepEqual(fitTicks(hours, 300), [0, 6, 12, 18]);
+  assert.deepEqual(fitTicks(hours, 240), [0, 9, 18]);
+  assert.deepEqual(fitTicks(hours, 100), [0, 12]);
+  assert.deepEqual(fitTicks(hours, 0), hours);
+});
+
+test('a stacked column is read by its band, and its readout stands beside it inside the plot', () => {
+  assert.equal(columnAt(-4, 300, 10), 0);
+  assert.equal(columnAt(151, 300, 10), 5);
+  assert.equal(columnAt(320, 300, 10), 9);
+  // A sparse axis caps the column; a dense one gives up the gap before the column.
+  assert.deepEqual(columnBox(0, 2, 300), { left: 61, width: 28 });
+  const dense = columnBox(1, 100, 300);
+  assert.ok(Math.abs(dense.width - 1.8) < 1e-9 && Math.abs(dense.left - 3.6) < 1e-9);
+
+  // Right of its column while it fits there, else left of it, and never outside the plot.
+  assert.equal(readoutLeft(1, 10, 300, 120), 33 + 24 + 8);
+  assert.equal(readoutLeft(8, 10, 300, 120), 243 - 8 - 120);
+  assert.equal(readoutLeft(0, 1, 100, 160), 0);
+  // A docked readout centres over its column and stays inside the plot.
+  assert.equal(dockedReadoutLeft(5, 10, 300, 120), 165 - 60);
+  assert.equal(dockedReadoutLeft(0, 10, 300, 120), 0);
+  assert.equal(dockedReadoutLeft(9, 10, 300, 120), 180);
+
+  // A point reads the segment it is on, the nearest one in a gap, and the column whole above it.
+  const [stack] = layoutColumns([[40, 0, 20, 10]], 100);
+  assert.equal(segmentAt(stack, 0.1), 0);
+  assert.equal(segmentAt(stack, 0.4), 0);
+  assert.equal(segmentAt(stack, 0.55), 2);
+  assert.equal(segmentAt(stack, 0.65), 3);
+  assert.equal(segmentAt(stack, 0.75), null);
+  assert.equal(stepSegment(stack, null, 'ArrowUp'), 0);
+  assert.equal(stepSegment(stack, null, 'ArrowDown'), 3);
+  assert.equal(stepSegment(stack, 0, 'ArrowUp'), 2);
+  assert.equal(stepSegment(stack, 3, 'ArrowUp'), 3);
+  assert.equal(stepSegment(layoutColumns([[0, 0]], 1)[0], null, 'ArrowUp'), null);
+
+  assert.equal(stepColumn(null, 'ArrowRight', 5), 0);
+  assert.equal(stepColumn(null, 'ArrowLeft', 5), 4);
+  assert.equal(stepColumn(4, 'ArrowRight', 5), 4);
+  assert.equal(stepColumn(2, 'Home', 5), 0);
+  assert.equal(stepColumn(2, 'Enter', 5), null);
+});
+
 test('a rolling number re-renders only when the reading it prints changes', () => {
   const reading = { number: 1.2, suffix: 'M', format: { maximumFractionDigits: 1 } };
   assert.equal(isSameReadout({ ...reading, format: { maximumFractionDigits: 1 } }, reading), true);
@@ -1270,6 +1390,14 @@ test('every route descriptor and static navigation entry declares a registered s
   }
 });
 
+test('legacy API Connections bookmarks preload the canonical page and loading body', () => {
+  const canonical = consoleRouteRegistry.resolve('/api-connections');
+  const legacy = consoleRouteRegistry.resolve('/ai-providers?provider=relay#details');
+  assert.equal(canonical?.loadingBody, 'directory');
+  assert.equal(legacy?.loadingBody, canonical.loadingBody);
+  assert.equal(legacy?.preloadChunk, canonical.preloadChunk);
+});
+
 test('lineSlotChildren recursively wraps fragment text children in spans while preserving keys', () => {
   const normalized = lineSlotChildren([
     React.createElement(React.Fragment, { key: 'frag-1' }, 'a-long-credential-name', 42),
@@ -1430,4 +1558,26 @@ test('SWR query contract forwards route-gating overrides without clobbering defa
   assert.equal(fetches, 2, 're-subscribing an invalidated query must immediately revalidate');
   resubscribe();
   queryClient.clear();
+});
+
+test('createVisibleClock refreshes idle active snapshots once per render pass while keeping parked snapshots frozen', () => {
+  const realDateNow = Date.now;
+  let fakeNow = Date.UTC(2026, 3, 20, 12, 0, 0);
+  Date.now = () => fakeNow;
+  try {
+    const clock = createVisibleClock(15_000);
+    assert.equal(clock.getSnapshot(), Date.UTC(2026, 3, 20, 12, 0, 0));
+
+    // Advance time while idle (zero subscribers): parked getSnapshot stays frozen, while an active
+    // mount's getActiveSnapshot samples the live clock once and stays referentially stable within
+    // the render pass.
+    fakeNow = Date.UTC(2026, 11, 1, 23, 59, 55);
+    assert.equal(clock.getSnapshot(), Date.UTC(2026, 3, 20, 12, 0, 0));
+    assert.equal(clock.getActiveSnapshot(), Date.UTC(2026, 11, 1, 23, 59, 55));
+
+    fakeNow += 5;
+    assert.equal(clock.getActiveSnapshot(), Date.UTC(2026, 11, 1, 23, 59, 55));
+  } finally {
+    Date.now = realDateNow;
+  }
 });

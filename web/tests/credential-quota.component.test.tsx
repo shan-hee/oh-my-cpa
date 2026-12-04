@@ -44,6 +44,7 @@ import type { ManagementAuthFile } from '../src/types/managementAuthFile';
 import type { CodexResetCreditsInfo, QuotaItem, QuotaWindow, QuotaWindowCapacity } from '../src/types/quota';
 
 vi.mock('../src/components/dashboard/RollingNumber', () => ({
+  RollingNumberGroup: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   RollingNumber: ({ readout }: { readout?: { number: number; prefix?: string; suffix: string; format: Intl.NumberFormatOptions } }) =>
     <>{readout ? `${readout.prefix ?? ''}${new Intl.NumberFormat('en', readout.format).format(readout.number)}${readout.suffix}` : '—'}</>,
 }));
@@ -171,7 +172,9 @@ describe('credential quota presentation', () => {
 
     rerender(<QuotaSurface files={FILES} quotas={QUOTAS} />);
     expect(panelState()).toBe('ready');
-    const rows = screen.getAllByRole('listitem');
+    const [fleetKey, list] = screen.getAllByRole('list');
+    expect(within(fleetKey).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Serving3', 'Blocked2', 'Disabled1']);
+    const rows = within(list).getAllByRole('listitem');
     expect(rows).toHaveLength(5);
     expect(within(rows[0]).getByText('Sign-in required')).toBeTruthy();
     expect(within(rows[1]).getByText('Cooling down')).toBeTruthy();

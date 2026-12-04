@@ -16,24 +16,29 @@ const (
 	PreferenceDashboardRange = "dashboard_range"
 	// PreferenceInsightsRange is the Insights page's window, kept apart from the
 	// dashboard's: the two pages answer different questions over different spans.
-	PreferenceInsightsRange       = "insights_range"
-	PreferenceLogFilters          = "log_filters"
-	PreferenceProviderIcons       = "provider_icons"
-	PreferenceModelIcons          = "model_icons"
-	PreferenceProviderNames       = "provider_names"
-	PreferenceProviderWebsites    = "provider_websites"
-	PreferenceProviderTestModels  = "provider_test_models"
+	PreferenceInsightsRange      = "insights_range"
+	PreferenceLogFilters         = "log_filters"
+	PreferenceProviderIcons      = "provider_icons"
+	PreferenceModelIcons         = "model_icons"
+	PreferenceProviderNames      = "provider_names"
+	PreferenceProviderWebsites   = "provider_websites"
+	PreferenceProviderTestModels = "provider_test_models"
+	PreferenceProviderBalances   = "omc_provider_balances"
+	// PreferenceProviderBalanceKeys holds, per positional provider id, the account key a
+	// provider's balance is read with (OpenRouter's management key). Values are sealed with
+	// the instance cipher; the key is never on the preferences API's allowlist.
+	PreferenceProviderBalanceKeys = "provider_balance_keys"
 	PreferenceUsageEventsView     = "usage_events_view"
 	PreferenceUsageEventsColumns  = "usage_events_columns"
 	PreferenceOAuthManagementView = "oauth_management_view_v1"
 
-	// PreferenceProviderOrder is the AI providers list's display order: each provider's positional
+	// PreferenceProviderOrder is the API Connections list's display order: each provider's positional
 	// id mapped to a rank, as a decimal string so it shares the names', websites' and icons' shape
 	// and is re-keyed with them when a delete moves later entries down. It is presentation only;
 	// which provider serves a request is the routing arrangement's business, never this order.
 	PreferenceProviderOrder = "provider_order"
 
-	// PreferenceProviderListView is the AI providers list's stored view: the order it is drawn in,
+	// PreferenceProviderListView is the API Connections list's stored view: the order it is drawn in,
 	// the custom order above or CPA's routing priority. It only reads priority; it never writes it.
 	PreferenceProviderListView = "provider_list_view"
 

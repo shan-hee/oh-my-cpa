@@ -1,7 +1,7 @@
 import React from 'react';
-import clsx from 'clsx';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import type { ColumnsType } from '@/components/ui/table';
+import type { ColumnsType } from '@/components/common/DataTable';
 import { BranchesOutlined, LayersOutlined, RightOutlined } from '../../components/icons';
 import { useT, type TFunc } from '../../i18n';
 import { ResponsiveList } from '../../components/common/ResponsiveList';
@@ -73,6 +73,10 @@ function adoptLabel(t: TFunc, row: BookRow): string {
 }
 
 function ratesCard(t: TFunc, heading: string, model: UpstreamModel): TipCard {
+  const notes = [model.id];
+  if (model.endpoint_provider) {
+    notes.push(t('pricing.endpoint.provider', { provider: model.endpoint_provider }));
+  }
   return {
     heading,
     rows: [
@@ -81,7 +85,7 @@ function ratesCard(t: TFunc, heading: string, model: UpstreamModel): TipCard {
       { label: t('pricing.rate.cache_read'), value: formatRatePer1M(model.cache_read_price_per_1m) },
       { label: t('pricing.rate.cache_write'), value: formatRatePer1M(model.cache_write_price_per_1m) },
     ],
-    notes: [model.id],
+    notes,
   };
 }
 
@@ -142,7 +146,7 @@ export const PriceBookList: React.FC<PriceBookListProps> = ({
     const upstream = attentionModel(row);
     const busy = pendingAction?.model === row.model ? pendingAction.action : null;
     return (
-      <span className={clsx(styles['model-sub'], styles.attention)}>
+      <span className={cn(styles['model-sub'], styles.attention)}>
         <span className={styles['attention-text']} data-tip={line} data-tip-overflow="">{line}</span>
         {upstream && (
           <Tooltip card={ratesCard(t, adoptLabel(t, row), upstream)}>
@@ -164,7 +168,7 @@ export const PriceBookList: React.FC<PriceBookListProps> = ({
           <Button
             variant="link"
             size="sm"
-            className={clsx(styles['attention-action'], styles['attention-dismiss'])}
+            className={cn(styles['attention-action'], styles['attention-dismiss'])}
             loading={busy === 'dismiss'}
             disabled={busy === 'adopt'}
             onClick={() => onAttention(row, 'dismiss')}
@@ -180,7 +184,8 @@ export const PriceBookList: React.FC<PriceBookListProps> = ({
 
   const modelCell = (row: BookRow) => {
     const pending = attentionLine(t, row);
-    const line = pending ?? row.price?.upstream_id ?? '';
+    const upstreamId = row.price?.upstream_id ?? '';
+    const endpointProvider = row.price?.endpoint_provider ?? '';
     return (
       <div className={styles['model-cell']}>
         <ModelMark model={row.model} fallbackModel={row.price?.upstream_id} size={20} className={styles['model-mark']} />
@@ -189,8 +194,11 @@ export const PriceBookList: React.FC<PriceBookListProps> = ({
             <span className={styles['model-name']} data-tip={row.model} data-tip-overflow="">{row.model}</span>
             {badges(row)}
           </span>
-          {pending ? attentionCell(row, pending) : line && (
-            <span className={styles['model-sub']} data-tip={line} data-tip-overflow="">{line}</span>
+          {pending ? attentionCell(row, pending) : (upstreamId || endpointProvider) && (
+            <MetaLine className={styles['model-sub-line']}>
+              {upstreamId ? <span data-tip={upstreamId} data-tip-overflow="">{upstreamId}</span> : ''}
+              {endpointProvider ? t('pricing.endpoint.provider', { provider: endpointProvider }) : ''}
+            </MetaLine>
           )}
         </div>
       </div>
@@ -227,7 +235,7 @@ export const PriceBookList: React.FC<PriceBookListProps> = ({
         <Button
           size="sm"
           variant="ghost"
-          className={clsx('row-action-btn', styles['open-cue'])}
+          className={cn('row-action-btn', styles['open-cue'])}
           icon={<RightOutlined />}
           onClick={() => onOpen(row.model)}
           aria-label={`${t(row.price ? 'pricing.edit' : 'pricing.set_price')}: ${row.model}`}
@@ -264,7 +272,7 @@ export const PriceBookList: React.FC<PriceBookListProps> = ({
    */
   const phoneCard = (row: BookRow) => (
     <article
-      className={clsx(styles['phone-card'], openModel === row.model && styles['row-open'])}
+      className={cn(styles['phone-card'], openModel === row.model && styles['row-open'])}
       data-testid="phone-row"
       aria-label={row.model}
       onClick={openFromClick(row)}
@@ -307,7 +315,7 @@ export const PriceBookList: React.FC<PriceBookListProps> = ({
           scroll: { x: 1080 },
           onRow: (row) => ({
             onClick: openFromClick(row),
-            className: clsx(styles['book-row'], openModel === row.model && styles['row-open']),
+            className: cn(styles['book-row'], openModel === row.model && styles['row-open']),
           }),
         }}
       />

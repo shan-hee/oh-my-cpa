@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Select as SelectPrimitive } from '@base-ui/react/select';
-import { Check, Loader2, X } from 'lucide-react';
+import { Check, LoaderCircle, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { DropdownCaret } from '@/components/ui/dropdown-caret';
 import { OVERLAY_Z } from '@/components/ui/overlay-z';
@@ -89,7 +89,7 @@ function SelectTrigger({
       {prefix ? <span className="inline-flex shrink-0 items-center text-muted-foreground">{prefix}</span> : null}
       {children}
       <span className="inline-flex shrink-0 items-center gap-1">
-        {loading ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
+        {loading ? <LoaderCircle className="size-3.5 animate-spin text-muted-foreground" /> : null}
         {onClear && !disabled ? (
           <span
             role="button"
@@ -254,7 +254,7 @@ export interface SimpleSelectProps<V extends SelectPrimitiveValue = string> {
   disabled?: boolean;
   loading?: boolean;
   allowClear?: boolean;
-  size?: 'sm' | 'default' | 'lg' | 'small' | 'middle' | 'large';
+  size?: 'sm' | 'default' | 'lg';
   variant?: 'filled' | 'borderless';
   status?: 'error' | 'warning';
   open?: boolean;
@@ -310,12 +310,6 @@ function flattenEntries<V extends SelectPrimitiveValue>(
   return flat;
 }
 
-function normalizeSize(size?: SimpleSelectProps['size']): 'sm' | 'default' | 'lg' {
-  if (size === 'sm' || size === 'small') return 'sm';
-  if (size === 'lg' || size === 'large') return 'lg';
-  return 'default';
-}
-
 function Select<V extends SelectPrimitiveValue = string>(rawProps: SimpleSelectProps<V>) {
   const isControlled = 'value' in rawProps;
   const {
@@ -330,7 +324,7 @@ function Select<V extends SelectPrimitiveValue = string>(rawProps: SimpleSelectP
     disabled,
     loading,
     allowClear,
-    size,
+    size = 'default',
     variant = 'filled',
     status,
     open,
@@ -401,7 +395,7 @@ function Select<V extends SelectPrimitiveValue = string>(rawProps: SimpleSelectP
     >
       <SelectTrigger
         id={id}
-        size={normalizeSize(size)}
+        size={size}
         variant={variant}
         status={status}
         prefix={prefix}

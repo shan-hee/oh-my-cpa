@@ -8,18 +8,27 @@ import {
   describeRankingWindow,
   filterRankingEntries,
   formatCompactServerId,
+  formatRankingCost,
   formatRankingCount,
   formatRankingDuration,
   formatRankingExactCount,
   formatRankingExactMetric,
   formatRankingMetric,
   formatRankingPercent,
+  formatRankingUTCDay,
+  indexRankingReadings,
   isRankingBoard,
+  rankingNeighborGap,
+  rankingTopPercent,
   isRankingPeriod,
+  nextRankingUTCDayStartMS,
   rankingDayTone,
   rankingParticipationTone,
+  rankingUTCDayStaleTime,
   type RankingLeaderboardEntry,
+  type RankingLeaderboardResponse,
 } from '../../src/types/ranking.ts';
+import { resolveRankingClient } from '../../src/pages/ranking/rankingClients.tsx';
 import { CATALOGS } from '../../src/i18n/resources.ts';
 
 test('formatRankingCount scales decimal int64 strings with BigInt precision above MAX_SAFE_INTEGER', () => {
@@ -75,6 +84,24 @@ test('describeRankingRollover counts down to the next UTC cut of each rolling pe
   assert.equal(describeRankingRollover('all', now), null);
 });
 
+test('formatRankingUTCDay and rankingUTCDayStaleTime bound freshness at 00:00 UTC', () => {
+  assert.equal(formatRankingUTCDay(Date.UTC(2026, 11, 1, 23, 59, 55)), '2026-12-01');
+  assert.equal(formatRankingUTCDay(Date.UTC(2026, 11, 2, 0, 0, 0)), '2026-12-02');
+  assert.equal(formatRankingUTCDay(0), '');
+  assert.equal(formatRankingUTCDay(Number.NaN), '');
+
+  assert.equal(nextRankingUTCDayStartMS(Date.UTC(2026, 11, 1, 23, 59, 55)), Date.UTC(2026, 11, 2, 0, 0, 0));
+  assert.equal(nextRankingUTCDayStartMS(Date.UTC(2026, 11, 2, 0, 0, 0)), Date.UTC(2026, 11, 3, 0, 0, 0));
+
+  const staleTime = rankingUTCDayStaleTime(15_000);
+  // Before first fetch or midday, keep the full freshness window.
+  assert.equal(staleTime({ state: { dataUpdatedAt: 0 } }), 15_000);
+  assert.equal(staleTime({ state: { dataUpdatedAt: Date.UTC(2026, 11, 1, 14, 0, 0) } }), 15_000);
+  // Five seconds before UTC midnight, freshness ends right at 00:00:00.000 UTC.
+  assert.equal(staleTime({ state: { dataUpdatedAt: Date.UTC(2026, 11, 1, 23, 59, 55) } }), 5_000);
+  assert.equal(staleTime({ state: { dataUpdatedAt: Date.UTC(2026, 11, 2, 0, 0, 0) } }), 15_000);
+});
+
 test('formatRankingDuration mirrors upstream adaptive millisecond formatting', () => {
   assert.equal(formatRankingDuration(null), '—');
   assert.equal(formatRankingDuration('0'), '0 ms');
@@ -90,14 +117,16 @@ test('formatRankingDuration mirrors upstream adaptive millisecond formatting', (
 });
 
 test('metric formatters, board/period guards, and status tones cover all cases', () => {
-  assert.equal(isRankingBoard('overall'), true);
+  assert.equal(isRankingBoard('cost'), true);
   assert.equal(isRankingBoard('ttft'), true);
+  // The retired composite board is no longer a board the console asks for.
+  assert.equal(isRankingBoard('overall'), false);
   assert.equal(isRankingBoard('invalid'), false);
   assert.equal(isRankingPeriod('today'), true);
   assert.equal(isRankingPeriod('all'), true);
   assert.equal(isRankingPeriod('decade'), false);
 
-  assert.equal(BOARD_METRIC_KIND.overall, 'points');
+  assert.equal(BOARD_METRIC_KIND.cost, 'currency');
   assert.equal(BOARD_METRIC_KIND.usage, 'count');
   assert.equal(BOARD_METRIC_KIND.cache, 'percent');
   assert.equal(BOARD_METRIC_KIND.success, 'points');
@@ -122,6 +151,61 @@ test('metric formatters, board/period guards, and status tones cover all cases',
   assert.equal(rankingDayTone('expired'), 'neutral');
 });
 
+test('formatRankingCost reads published USD in the display currency, compact from a million', () => {
+  assert.equal(formatRankingCost('1234.5'), '$1,234.50');
+  assert.equal(formatRankingCost('999999.99'), '$999,999.99');
+  assert.equal(formatRankingCost('1234567.89'), '$1.23 M');
+  assert.equal(formatRankingCost('2500000000.00'), '$2.50 B');
+  // A narrow place compacts from a thousand.
+  assert.equal(formatRankingCost('123456.78', undefined, 1e3), '$123.46 K');
+  assert.equal(formatRankingCost('999.99', undefined, 1e3), '$999.99');
+  assert.equal(formatRankingCost('100.00', { code: 'CNY', rate: 7.2 }), '¥720.00');
+  // A missing rate has no reading rather than passing USD off at 1:1.
+  assert.equal(formatRankingCost('100.00', { code: 'CNY', rate: null }), '—');
+  assert.equal(formatRankingCost(null), '—');
+  // The exact form keeps every cent of a figure past float64's integer range.
+  assert.equal(formatRankingExactMetric('90071992547409.93', 'currency'), '$90,071,992,547,409.93');
+  assert.equal(formatRankingMetric('12.30', 'currency'), '$12.30');
+});
+
+test('indexRankingReadings keys each board of the drawn period by seat', () => {
+  const board = (name: RankingLeaderboardResponse['board'], period: RankingLeaderboardResponse['period'], metric: string): RankingLeaderboardResponse => ({
+    board: name, period, start: '2026-12-03', end: '2026-12-04', generated_at: '2026-12-03T00:00:00Z', total_entries: 1,
+    entries: [{ rank: 1, client_id: 'cli_a', display_name: 'Alice', avatar_id: '1', metric }],
+  });
+  const detached = { ...board('usage', 'today', '900'), my_entry: { rank: 140, client_id: 'cli_me', display_name: 'Me', avatar_id: '2', metric: '7' } };
+  const readings = indexRankingReadings([board('cost', 'today', '12.00'), detached, board('cache', 'week', '50.00')], 'today');
+  assert.equal(readings.cost?.get('cli_a')?.metric, '12.00');
+  // The reader's own standing outside the published entries keeps its place.
+  assert.equal(readings.usage?.get('cli_me')?.rank, 140);
+  assert.equal(readings.cost?.get('cli_b'), undefined);
+  // A board still loading, or showing another period, has no readings yet.
+  assert.equal(readings.success, undefined);
+  assert.equal(readings.cache, undefined);
+});
+
+test('rankingNeighborGap measures the race to the place above, or the lead over the runner-up', () => {
+  const entry = (client_id: string, rank: number, metric: string): RankingLeaderboardEntry => ({ rank, client_id, display_name: client_id, avatar_id: '1', metric });
+  const cost = [entry('a', 1, '502.64'), entry('b', 2, '330.47'), entry('c', 3, '330.47'), entry('d', 4, '12.00')];
+  assert.deepEqual(rankingNeighborGap(cost, 'a', 'cost'), { kind: 'ahead', neighbor: cost[1], gap: '172.17' });
+  assert.deepEqual(rankingNeighborGap(cost, 'd', 'cost'), { kind: 'behind', neighbor: cost[2], gap: '318.47' });
+  assert.deepEqual(rankingNeighborGap(cost, 'c', 'cost'), { kind: 'tied', neighbor: cost[1] });
+  // Token counts stay whole, exact past float64's integer range.
+  const usage = [entry('a', 1, '9007199254740993'), entry('b', 2, '1')];
+  assert.deepEqual(rankingNeighborGap(usage, 'b', 'usage'), { kind: 'behind', neighbor: usage[0], gap: '9007199254740992' });
+  assert.equal(rankingNeighborGap(cost, 'missing', 'cost'), null);
+  assert.equal(rankingNeighborGap([cost[0]!], 'a', 'cost'), null);
+
+  assert.equal(rankingTopPercent(1, 10), 10);
+  assert.equal(rankingTopPercent(14, 29), 49);
+  // An exact share stays exact rather than rounding up off a float just above it.
+  assert.equal(rankingTopPercent(7, 100), 7);
+  assert.equal(rankingTopPercent(14, 100), 14);
+  assert.equal(rankingTopPercent(12, 10), null);
+  assert.equal(rankingTopPercent(1, 500), 1);
+  assert.equal(rankingTopPercent(0, 10), null);
+});
+
 test('filterRankingEntries matches display name, client id, or #rank', () => {
   const entries: RankingLeaderboardEntry[] = [
     { rank: 1, client_id: 'cli_a', display_name: 'Alice', avatar_id: '01', metric: '95.00' },
@@ -134,7 +218,8 @@ test('filterRankingEntries matches display name, client id, or #rank', () => {
 });
 
 test('computeRankingMetricRatio and computePreviewModelShares stay truthful across boards and BigInt volumes', () => {
-  assert.equal(computeRankingMetricRatio('51.94', 'overall', '51.94'), 0.5194);
+  assert.equal(computeRankingMetricRatio('617.25', 'cost', '1234.50'), 0.5);
+  assert.equal(computeRankingMetricRatio('0.00', 'cost', '1234.50'), 0);
   assert.equal(computeRankingMetricRatio('80.00', 'cache', '90.00'), 0.8);
   assert.equal(computeRankingMetricRatio('95.50', 'success', '99.00'), 0.955);
   assert.equal(computeRankingMetricRatio('1152921504606846976', 'usage', '2305843009213693952'), 0.5);
@@ -176,4 +261,14 @@ test('ranking i18n keys exist across every registered locale without middle-dot 
       assert.equal(cat[key]!.includes('·'), false, `middle-dot forbidden in ${locale}:${key}`);
     }
   }
+});
+
+test('resolveRankingClient resolves known client slugs including ECPA aliases and ignores unknown or inherited keys', () => {
+  assert.equal(resolveRankingClient('oh-my-cpa')?.name, 'Oh-My-CPA');
+  assert.equal(resolveRankingClient('keeper')?.name, 'Keeper');
+  const ecpa = resolveRankingClient('easy-cliproxyapi');
+  assert.equal(ecpa?.name, 'EasyCLIProxyAPI');
+  assert.equal(resolveRankingClient('ecpa'), ecpa);
+  assert.equal(resolveRankingClient('homelab-panel'), undefined);
+  assert.equal(resolveRankingClient('toString'), undefined);
 });

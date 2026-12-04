@@ -1,0 +1,919 @@
+import React from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import apiConnectionCopy from '../src/i18n/locales/en/apiConnections';
+import { readConnectionPoolDraft } from '../src/components/apiConnections/connectionPool';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { useT } from '../src/i18n';
+import { api as omcHttpClient } from '../src/api/client';
+import { QUERY_KEYS } from '../src/api/queryKeys';
+import { ApiConnectionBalanceSection } from '../src/components/apiConnections/ApiConnectionBalanceSection';
+import { ApiConnectionEditorDrawer } from '../src/components/apiConnections/ApiConnectionEditorDrawer';
+import { ApiConnectionTable } from '../src/components/apiConnections/ApiConnectionTable';
+import { mergeApiConnectionBalancesResponse } from '../src/components/apiConnections/apiConnectionBalances';
+import { useAutoRefreshApiConnectionBalances } from '../src/components/apiConnections/useAutoRefreshApiConnectionBalances';
+import { OFFICIAL_PROVIDERS } from '../src/types/knownProviders';
+import { useApiConnectionManagement } from '../src/components/apiConnections/useApiConnectionManagement';
+import { useApiConnectionIconOverrides } from '../src/components/apiConnections/useApiConnectionIconOverrides';
+import type { ProviderBalanceItem, ProviderBalancesResponse, ProviderItem, RefreshProviderBalancesPayload } from '../src/types/providers';
+import type { Toast } from '../src/components/feedback';
+import { installOmcApi, json } from './support/omcApi';
+import { createTestQueryClient, renderWithOmc } from './support/render';
+
+const toast: Toast = {
+  success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), pending: () => () => {}, dismiss: vi.fn(),
+};
+
+const renderEditor = (isCreate: boolean, withPool = false, hasInvalidKeyPool = false) => {
+  const client = createTestQueryClient();
+  client.setQueryData(['management-plugins'], { plugins: [] });
+  return renderWithOmc(<Editor isCreate={isCreate} withPool={withPool} hasInvalidKeyPool={hasInvalidKeyPool} />, { client });
+};
+
+function Editor({ isCreate, withPool, hasInvalidKeyPool }: { isCreate: boolean; withPool: boolean; hasInvalidKeyPool: boolean }) {
+  const t = useT();
+  const icons = useApiConnectionIconOverrides();
+  const editor = useApiConnectionManagement({ ...icons, t, toast, settleApiConnectionRow: () => {} });
+  return <>
+    <button onClick={() => {
+      if (isCreate) editor.handleOpenCreate();
+      else editor.handleOpenEdit({ id: 'codex-0', family: 'codex', name: 'Relay', protocol: 'OpenAI Responses', base_url: 'https://relay.test', disabled: false, key_configured: true, auth_index: 'fixture-index', ...(withPool ? { connection_pool: { group_name: 'team', group_size: 3, defaults: { enabled: false, idle_conn_timeout: '300s', max_idle_conns_per_host: 2 } } } : {}) });
+      editor.setFormFamily('codex');
+      editor.setFormName('Relay');
+      editor.setFormBaseURL('https://relay.test');
+      editor.setFormIcon('DeepSeek');
+      editor.setFormKeys([
+        { connectionPool: withPool ? readConnectionPoolDraft(hasInvalidKeyPool ? { idle_conn_timeout: '1'.repeat(129) } : {}) : undefined, storedConnectionPool: withPool ? {} : undefined, id: 'first', apiKey: 'fixture-key-one', proxyUrl: 'http://proxy-one.test', weight: 3, isChanging: true },
+        { id: 'second', apiKey: 'fixture-key-two', proxyUrl: 'http://proxy-two.test', weight: 7, isChanging: true },
+      ]);
+    }}>Load multi-key draft</button>
+    <ApiConnectionEditorDrawer {...editor} familyDisplayNames={{}} />
+  </>;
+}
+
+it('saves every Codex key and assigns the selected icon to every returned connection', async () => {
+  const ids = ['codex-2', 'codex-3'];
+  const api = installOmcApi({ preferences: { provider_icons: { 'codex-1': 'Anthropic' } } });
+  api.on('*', /^\/management\/providers(\/codex-0)?$/, request => request.method === 'GET' ? undefined : { status: 'ok', family: 'codex', id: ids[0], ids });
+  const writes = () => api.writes() as { path: string; method: string; body: Record<string, unknown> }[];
+  const view = renderEditor(true);
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Load multi-key draft' }));
+    expect(await screen.findByText('Each API key is saved as a separate connection with the same shared settings.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(writes()).toHaveLength(3));
+    expect(writes()[0].method).toBe('POST');
+    expect(writes()[0].body).toMatchObject({ family: 'codex', keys: [
+      { api_key: 'fixture-key-one', proxy_url: 'http://proxy-one.test', weight: 3 },
+      { api_key: 'fixture-key-two', proxy_url: 'http://proxy-two.test', weight: 7 },
+    ] });
+    expect(writes()[2].body).toEqual({ 'codex-1': 'Anthropic', [ids[0]]: 'DeepSeek', [ids[1]]: 'DeepSeek' });
+  } finally { view.unmount(); }
+});
+
+function RotationEditor() {
+  const t = useT();
+  const icons = useApiConnectionIconOverrides();
+  const editor = useApiConnectionManagement({ ...icons, t, toast, settleApiConnectionRow: () => {} });
+  return <>
+    <button onClick={() => {
+      editor.handleOpenEdit({
+        id: 'codex-0', family: 'codex', name: 'Relay', protocol: 'OpenAI Responses',
+        base_url: 'https://relay.test', disabled: false, key_configured: true, auth_index: 'fixture-index',
+        connection_pool: { group_name: 'team', group_size: 2, defaults: { enabled: true } },
+        key_entries: [
+          { index: 0, api_key: 'fixture-key-one', connection_pool: { enabled: false, max_idle_conns_per_host: 0 }, proxy_url: '', weight: 1 },
+          { index: 1, api_key: 'fixture-key-two', proxy_url: '', weight: 1 },
+        ],
+      });
+      editor.setFormFamily('claude');
+    }}>Load key rotation</button>
+    <ApiConnectionEditorDrawer {...editor} familyDisplayNames={{}} />
+  </>;
+}
+
+it('sends the stored row identity when a key is rotated to another family', async () => {
+  const api = installOmcApi();
+  api.on('PUT', '/management/providers/codex-0', () => ({ status: 'ok', family: 'claude', id: 'claude-0', ids: ['claude-0'] }));
+  const client = createTestQueryClient();
+  client.setQueryData(['management-plugins'], { plugins: [] });
+  const view = renderWithOmc(<RotationEditor />, { client });
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Load key rotation' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Key #1/ }));
+    fireEvent.change(screen.getByDisplayValue('fixture-key-one'), { target: { value: 'fixture-key-rotated' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.writes('/providers/codex-0')).toHaveLength(1));
+    const body = api.writes('/providers/codex-0')[0].body as Record<string, unknown>;
+    expect(body.family).toBe('claude');
+    expect((body.keys as Record<string, unknown>[])[0]).toMatchObject({
+      api_key: 'fixture-key-rotated',
+      source_index: 0,
+    });
+  } finally { view.unmount(); }
+});
+
+it('saves only the edited connection pool layer', async () => {
+  const api = installOmcApi();
+  api.on('PUT', '/management/providers/codex-0', () => ({ status: 'ok', family: 'codex', id: 'codex-0' }));
+  const view = renderEditor(false, true, false);
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Load multi-key draft' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Key #1/ }));
+    const pool = screen.getAllByRole('group', { name: apiConnectionCopy['pool.key_title'] })[0];
+    fireEvent.click(within(pool).getByRole('radio', { name: 'On' }));
+    fireEvent.change(within(pool).getByRole('spinbutton'), { target: { value: '0' } });
+    fireEvent.blur(within(pool).getByRole('spinbutton'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.writes().some(write => write.path === '/management/providers/codex-0')).toBe(true));
+    const request = api.writes().find(write => write.path === '/management/providers/codex-0')!.body as Record<string, unknown>;
+    const keys = request.keys as Record<string, unknown>[];
+    expect(request.connection_pool).toBeUndefined();
+    expect(keys[0].connection_pool).toEqual({ enabled: true, max_idle_conns_per_host: 0 });
+    expect(keys[1].connection_pool).toBeUndefined();
+  } finally { view.unmount(); }
+});
+
+it('reads official DeepSeek and OpenRouter balances from a collapsed editor group', async () => {
+  const api = installOmcApi();
+  const balanceBodies: Record<string, unknown>[] = [];
+  api.on('*', '/management/providers', (request) => request.method === 'GET'
+    ? undefined
+    : { status: 'ok', family: 'openai-compatibility', id: 'openai-compat-0' });
+  api.on('POST', '/management/providers/balances/refresh', (request) => {
+    const body = request.body as { base_url?: string };
+    balanceBodies.push(request.body as Record<string, unknown>);
+    if (body.base_url?.includes('openrouter.ai')) {
+      return {
+        providers: [{
+          provider_id: '',
+          official_provider: 'openrouter',
+          display_name: 'OpenRouter',
+          base_url: 'https://openrouter.ai/api/v1',
+          keys: [{
+            key_index: 0,
+            key_mask: 'sk-or-v1••••••••9999',
+            status: 'ok',
+            observed_at_ms: Date.now(),
+            openrouter: { total_credits: 100.5, total_usage: 25.75, remaining_credits: 74.75 },
+          }],
+        }],
+      };
+    }
+    return {
+      providers: [{
+        provider_id: '',
+        official_provider: 'deepseek',
+        display_name: 'DeepSeek',
+        base_url: 'https://api.deepseek.com/v1',
+        keys: [{
+          key_index: 0,
+          key_mask: 'sk-ds••••••••1234',
+          status: 'ok',
+          observed_at_ms: Date.now(),
+          deepseek: {
+            is_available: true,
+            balances: [{ currency: 'CNY', total_balance: '110.00', granted_balance: '10.00', topped_up_balance: '100.00' }],
+          },
+        }],
+      }],
+    };
+  });
+
+  function OfficialDraftHarness() {
+    const t = useT();
+    const icons = useApiConnectionIconOverrides();
+    const editor = useApiConnectionManagement({ ...icons, t, toast, settleApiConnectionRow: () => {} });
+    return <>
+      <button onClick={() => editor.handleOpenCreate()}>Open Create</button>
+      <ApiConnectionEditorDrawer {...editor} familyDisplayNames={{}} />
+    </>;
+  }
+
+  const client = createTestQueryClient();
+  client.setQueryData(['management-plugins'], { plugins: [] });
+  const view = renderWithOmc(<OfficialDraftHarness />, { client });
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Open Create' }));
+    const baseUrlInput = await screen.findByLabelText(/Endpoint Base URL/i);
+    expect(screen.queryByRole('button', { name: /DeepSeek Balance/ })).toBeNull();
+
+    // DeepSeek official endpoint adds a collapsed balance group that reads the draft key.
+    fireEvent.change(baseUrlInput, { target: { value: 'https://api.deepseek.com/v1' } });
+    const deepseekHead = await screen.findByRole('button', { name: /DeepSeek Balance/ });
+    expect(deepseekHead.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(deepseekHead);
+    const checkButton = await screen.findByRole('button', { name: 'Check balance' });
+    expect(checkButton.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(screen.getByPlaceholderText('Enter upstream provider API key'), { target: { value: 'sk-ds-draft-key-1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check balance' }));
+    expect(await screen.findByText('¥110.00')).toBeTruthy();
+    expect(screen.getByText('¥100.00')).toBeTruthy();
+    expect(screen.getByText('¥10.00')).toBeTruthy();
+
+    // Closed, the head carries the reading; open, only the body says it.
+    fireEvent.click(deepseekHead);
+    expect(within(deepseekHead).getByText('¥110.00')).toBeTruthy();
+    fireEvent.click(deepseekHead);
+    expect(within(deepseekHead).queryByText('¥110.00')).toBeNull();
+
+    // OpenRouter's balance needs a management key: until one is entered the group reads nothing,
+    // and it points to where OpenRouter issues one.
+    fireEvent.change(baseUrlInput, { target: { value: 'https://openrouter.ai/api/v1' } });
+    expect(screen.queryByText('¥110.00')).toBeNull();
+    const openRouterHead = await screen.findByRole('button', { name: /OpenRouter Credits/ });
+    expect(screen.getByRole('button', { name: 'Check balance' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByText('Enter a management key to check the balance')).toBeTruthy();
+    const createLink = screen.getByRole('link', { name: /Create a management key/ });
+    expect(createLink.getAttribute('href')).toBe('https://openrouter.ai/settings/management-keys');
+    expect(createLink.getAttribute('target')).toBe('_blank');
+    fireEvent.click(openRouterHead);
+    expect(within(openRouterHead).getByText('Off')).toBeTruthy();
+    fireEvent.click(openRouterHead);
+
+    fireEvent.change(screen.getByLabelText('Management key'), { target: { value: 'sk-or-v1-management-9999' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check balance' }));
+    expect(await screen.findByText('$74.75')).toBeTruthy();
+    expect(screen.getByText('$100.50')).toBeTruthy();
+    expect(screen.getByText('$25.75')).toBeTruthy();
+    expect(balanceBodies.at(-1)).toEqual({ base_url: 'https://openrouter.ai/api/v1', balance_key: 'sk-or-v1-management-9999' });
+
+    // The key travels with the provider save, never as a CPA credential.
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const writes = () => api.writes() as { path: string; method: string; body: Record<string, unknown> }[];
+    await waitFor(() => expect(writes().some((write) => write.path === '/management/providers' && write.method === 'POST')).toBe(true));
+    const saved = writes().find((write) => write.path === '/management/providers' && write.method === 'POST')!;
+    expect(saved.body.balance_key).toBe('sk-or-v1-management-9999');
+    expect(JSON.stringify(saved.body.keys)).not.toContain('sk-or-v1-management-9999');
+  } finally { view.unmount(); }
+});
+
+it('renders balance badges in ApiConnectionTable only for recognized official providers', async () => {
+  const api = installOmcApi();
+  void api;
+  const rows: ProviderItem[] = [
+    {
+      id: 'openai-compat-0',
+      family: 'openai-compatibility',
+      name: 'DeepSeek Main',
+      protocol: 'OpenAI Chat Completions',
+      base_url: 'https://api.deepseek.com/v1',
+      disabled: false,
+      key_configured: true,
+    },
+    {
+      id: 'openai-compat-1',
+      family: 'openai-compatibility',
+      name: 'OpenRouter Main',
+      protocol: 'OpenAI Chat Completions',
+      base_url: 'https://openrouter.ai/api/v1',
+      disabled: false,
+      key_configured: true,
+    },
+    {
+      id: 'openai-compat-2',
+      family: 'openai-compatibility',
+      name: 'Custom Relay',
+      protocol: 'OpenAI Chat Completions',
+      base_url: 'https://relay.example.test/v1',
+      disabled: false,
+      key_configured: true,
+    },
+    {
+      id: 'openai-compat-3',
+      family: 'openai-compatibility',
+      name: 'OpenCode Go',
+      protocol: 'OpenAI Chat Completions',
+      base_url: 'https://opencode.ai/zen/go/v1',
+      disabled: false,
+      key_configured: true,
+    },
+    {
+      id: 'openai-compat-4',
+      family: 'openai-compatibility',
+      name: 'OpenCode Zen',
+      protocol: 'OpenAI Chat Completions',
+      base_url: 'https://opencode.ai/zen/v1',
+      disabled: false,
+      key_configured: true,
+    },
+  ];
+  const openCodeReading = (id: string, baseURL: string): ProviderBalanceItem => ({
+    provider_id: id,
+    official_provider: 'opencode',
+    display_name: 'OpenCode',
+    base_url: baseURL,
+    keys: [{
+      key_index: 0,
+      key_mask: 'sk-oc••••••••4321',
+      status: 'ok',
+      observed_at_ms: Date.now(),
+      opencode_go: {
+        rolling: { used_percent: 30, is_limited: false, resets_at_ms: Date.now() + 3_600_000 },
+        weekly: { used_percent: 40, is_limited: false, resets_at_ms: Date.now() + 86_400_000 },
+        monthly: { used_percent: 50, is_limited: false, resets_at_ms: Date.now() + 864_000_000 },
+      },
+    }],
+  });
+  const balances = new Map<string, ProviderBalanceItem>([
+    ['openai-compat-0', {
+      provider_id: 'openai-compat-0',
+      official_provider: 'deepseek',
+      display_name: 'DeepSeek Main',
+      base_url: 'https://api.deepseek.com/v1',
+      keys: [{
+        key_index: 0,
+        key_mask: 'sk-ds••••••••1234',
+        status: 'ok',
+        observed_at_ms: Date.now(),
+        deepseek: {
+          is_available: true,
+          balances: [{ currency: 'CNY', total_balance: '110.00', granted_balance: '10.00', topped_up_balance: '100.00' }],
+        },
+      }],
+    }],
+    ['openai-compat-1', {
+      provider_id: 'openai-compat-1',
+      official_provider: 'openrouter',
+      display_name: 'OpenRouter Main',
+      base_url: 'https://openrouter.ai/api/v1',
+      keys: [{
+        key_index: 0,
+        key_mask: 'sk-or••••••••5678',
+        status: 'ok',
+        observed_at_ms: Date.now(),
+        openrouter: { total_credits: 100, total_usage: 40, remaining_credits: 60 },
+      }],
+    }],
+    ['openai-compat-3', openCodeReading('openai-compat-3', 'https://opencode.ai/zen/go/v1')],
+    // A reading left from when the row pointed at Go: the Zen lane has no usage, so no badge.
+    ['openai-compat-4', openCodeReading('openai-compat-4', 'https://opencode.ai/zen/v1')],
+  ]);
+
+  const onRefreshBalance = vi.fn();
+  const client = createTestQueryClient();
+  const view = renderWithOmc(
+    <ApiConnectionTable
+      apiConnections={rows}
+      isApiConnectionsLoading={false}
+      emptyText="Empty"
+      traffic={undefined}
+      balancesByConnectionId={balances}
+      refreshingBalanceIds={new Set(['openai-compat-1'])}
+      onRefreshBalance={onRefreshBalance}
+      providerIcons={{}}
+      toggleApiConnectionStatus={vi.fn()}
+      busyApiConnectionIds={new Set()}
+      deleteApiConnectionMutation={{ mutate: vi.fn(), isPending: false } as never}
+      handleOpenEdit={vi.fn()}
+      setIconPickerOpen={vi.fn()}
+      setTargetApiConnectionForIcon={vi.fn()}
+      onRename={async () => true}
+    />,
+    { client },
+  );
+  try {
+    const badges = await screen.findAllByTestId('api-connection-balance-badge');
+    expect(badges).toHaveLength(3);
+    expect(badges[0].tagName).toBe('BUTTON');
+    expect(badges[0].textContent).toBe('¥110.00');
+    expect(badges[1].textContent).toBe('$60.00');
+    // OpenCode Go: the 5-hour and monthly shares left, as two figures in one badge.
+    expect(badges[2].textContent).toBe('5h70%Mo50%');
+    expect(badges[2].getAttribute('aria-label')).toBe('Usage left: 5h 70%, Mo 50% (click to refresh)');
+    expect(badges[1].getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(badges[0]);
+    expect(onRefreshBalance).toHaveBeenCalledTimes(1);
+    expect(onRefreshBalance).toHaveBeenCalledWith(rows[0]);
+
+    // A disabled connection hides its balance badge even if a reading is present in cache.
+    view.rerender(
+      <ApiConnectionTable
+        apiConnections={[rows[0], { ...rows[1], disabled: true }, rows[2]]}
+        isApiConnectionsLoading={false}
+        emptyText="Empty"
+        traffic={undefined}
+        balancesByConnectionId={balances}
+        refreshingBalanceIds={new Set()}
+        onRefreshBalance={onRefreshBalance}
+        providerIcons={{}}
+        toggleApiConnectionStatus={vi.fn()}
+        busyApiConnectionIds={new Set()}
+        deleteApiConnectionMutation={{ mutate: vi.fn(), isPending: false } as never}
+        handleOpenEdit={vi.fn()}
+        setIconPickerOpen={vi.fn()}
+        setTargetApiConnectionForIcon={vi.fn()}
+        onRename={async () => true}
+      />,
+    );
+    const enabledOnlyBadges = await screen.findAllByTestId('api-connection-balance-badge');
+    expect(enabledOnlyBadges).toHaveLength(1);
+    expect(enabledOnlyBadges[0].textContent).toBe('¥110.00');
+  } finally { view.unmount(); }
+});
+
+it('allows manual balance checks inside the drawer for a disabled connection without updating page balances', async () => {
+  const openRouterSpec = OFFICIAL_PROVIDERS.find((p) => p.id === 'openrouter')!;
+  const api = installOmcApi();
+  const refreshBodies: Record<string, unknown>[] = [];
+  let getCalls = 0;
+
+  let seenProviderQuery: string | null = null;
+
+  api.on('GET', '/management/providers/balances', (request) => {
+    getCalls += 1;
+    seenProviderQuery = request.query.get('provider_id');
+    return {
+      providers: [{
+        provider_id: 'openai-compat-disabled',
+        official_provider: 'openrouter',
+        display_name: 'Disabled OR',
+        base_url: 'https://openrouter.ai/api/v1',
+        disabled: true,
+        keys: [{ key_index: 0, key_mask: 'sk-or••••••••9999', status: 'unfetched' }],
+      }],
+    };
+  });
+  api.on('POST', '/management/providers/balances/refresh', (request) => {
+    refreshBodies.push(request.body as Record<string, unknown>);
+    return {
+      providers: [{
+        provider_id: 'openai-compat-disabled',
+        official_provider: 'openrouter',
+        display_name: 'Disabled OR',
+        base_url: 'https://openrouter.ai/api/v1',
+        disabled: true,
+        keys: [{
+          key_index: 0,
+          key_mask: 'sk-or••••••••9999',
+          status: 'ok',
+          observed_at_ms: Date.now(),
+          openrouter: { total_credits: 50, total_usage: 12.5, remaining_credits: 37.5 },
+        }],
+      }],
+    };
+  });
+
+  const onStoredBalanceUpdated = vi.fn();
+  const client = createTestQueryClient();
+  const view = renderWithOmc(
+    <ApiConnectionBalanceSection
+      official={openRouterSpec}
+      isOpen
+      onToggle={() => {}}
+      balanceKey={{ draft: '', onDraftChange: () => {}, isStored: true, storedMask: 'sk-or••••••••9999', isRemoved: false, onRemovedChange: () => {} }}
+      baseURL="https://openrouter.ai/api/v1"
+      apiConnectionId="openai-compat-disabled"
+      isConnectionDisabled
+      keys={[]}
+      isStoredDirty={false}
+      onStoredBalanceUpdated={onStoredBalanceUpdated}
+    />,
+    { client },
+  );
+  try {
+    expect(await screen.findByText('Not yet queried for the current key')).toBeTruthy();
+    expect(getCalls).toBe(1);
+    expect(seenProviderQuery).toBe('openai-compat-disabled');
+    expect(refreshBodies).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check balance' }));
+    expect(await screen.findByText('$37.50')).toBeTruthy();
+    expect(screen.getByText('$50.00')).toBeTruthy();
+    expect(screen.getByText('$12.50')).toBeTruthy();
+    expect(refreshBodies).toEqual([{ provider_id: 'openai-compat-disabled', include_disabled: true }]);
+    expect(onStoredBalanceUpdated).not.toHaveBeenCalled();
+  } finally { view.unmount(); }
+});
+
+it('keeps a manual disabled balance check when an earlier drawer GET resolves late', async () => {
+  const openRouterSpec = OFFICIAL_PROVIDERS.find((p) => p.id === 'openrouter')!;
+  const api = installOmcApi();
+  const heldGet = api.hold('GET', '/management/providers/balances');
+
+  api.on('POST', '/management/providers/balances/refresh', () => ({
+    providers: [{
+      provider_id: 'openai-compat-disabled',
+      official_provider: 'openrouter',
+      display_name: 'Disabled OR',
+      base_url: 'https://openrouter.ai/api/v1',
+      disabled: true,
+      keys: [{
+        key_index: 0,
+        key_mask: 'sk-or••••••••9999',
+        status: 'ok',
+        observed_at_ms: Date.now(),
+        openrouter: { total_credits: 50, total_usage: 12.5, remaining_credits: 37.5 },
+      }],
+    }],
+  }));
+
+  const client = createTestQueryClient();
+  const view = renderWithOmc(
+    <ApiConnectionBalanceSection
+      official={openRouterSpec}
+      isOpen
+      onToggle={() => {}}
+      balanceKey={{ draft: '', onDraftChange: () => {}, isStored: true, storedMask: 'sk-or••••••••9999', isRemoved: false, onRemovedChange: () => {} }}
+      baseURL="https://openrouter.ai/api/v1"
+      apiConnectionId="openai-compat-disabled"
+      isConnectionDisabled
+      keys={[]}
+      isStoredDirty={false}
+    />,
+    { client },
+  );
+  try {
+    await heldGet.arrived;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check balance' }));
+    expect(await screen.findByText('$37.50')).toBeTruthy();
+
+    heldGet.release({
+      providers: [{
+        provider_id: 'openai-compat-disabled',
+        official_provider: 'openrouter',
+        display_name: 'Disabled OR',
+        base_url: 'https://openrouter.ai/api/v1',
+        disabled: true,
+        keys: [{ key_index: 0, key_mask: 'sk-or••••••••9999', status: 'unfetched' }],
+      }],
+    });
+
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText('$37.50')).toBeTruthy();
+    expect(screen.queryByText('Not yet queried for the current key')).toBeNull();
+  } finally { view.unmount(); }
+});
+
+it('keeps OpenCode Go reset countdowns counting while the drawer sits open, without reading again', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  const baseNow = Date.parse('2026-12-04T10:00:00Z');
+  vi.setSystemTime(baseNow);
+  const api = installOmcApi();
+  let reads = 0;
+  api.on('POST', '/management/providers/balances/refresh', () => {
+    reads += 1;
+    return { providers: [] };
+  });
+  const openCode = OFFICIAL_PROVIDERS.find((p) => p.id === 'opencode')!;
+  const stored: ProviderBalanceItem = {
+    provider_id: 'openai-compat-3',
+    official_provider: 'opencode',
+    display_name: 'OpenCode Go',
+    base_url: 'https://opencode.ai/zen/go/v1',
+    keys: [{
+      key_index: 0,
+      key_mask: 'sk-oc••••••••4321',
+      status: 'ok',
+      observed_at_ms: baseNow,
+      opencode_go: {
+        rolling: { used_percent: 30, is_limited: false, resets_at_ms: baseNow + 30 * 60_000 },
+        weekly: { used_percent: 40, is_limited: false, resets_at_ms: baseNow + 3 * 86_400_000 },
+        monthly: { used_percent: 50, is_limited: false, resets_at_ms: baseNow + 20 * 86_400_000 },
+      },
+    }],
+  };
+  const view = renderWithOmc(
+    <ApiConnectionBalanceSection
+      official={openCode}
+      isOpen
+      onToggle={() => {}}
+      balanceKey={{ draft: '', onDraftChange: () => {}, isStored: false, isRemoved: false, onRemovedChange: () => {} }}
+      baseURL="https://opencode.ai/zen/go/v1"
+      apiConnectionId="openai-compat-3"
+      keys={[{ id: 'k1', apiKey: 'sk-oc-stored', proxyUrl: '' }]}
+      storedBalance={stored}
+      isStoredDirty={false}
+    />,
+  );
+  try {
+    expect(screen.getByText('Reset: 30m left')).toBeTruthy();
+    // Ten idle minutes later the countdown has moved on its own.
+    act(() => { vi.advanceTimersByTime(10 * 60_000); });
+    expect(screen.getByText('Reset: 20m left')).toBeTruthy();
+    expect(reads).toBe(0);
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it('reads OpenCode Go usage limits for a draft key into quota window cards', async () => {
+  const api = installOmcApi();
+  const bodies: unknown[] = [];
+  api.on('POST', '/management/providers/balances/refresh', (request) => {
+    bodies.push(request.body);
+    return {
+      providers: [{
+        provider_id: '',
+        official_provider: 'opencode',
+        display_name: 'OpenCode',
+        base_url: 'https://opencode.ai/inference/go/openai/v1',
+        keys: [{
+          key_index: 0,
+          key_mask: 'sk-oc••••••••4321',
+          status: 'ok',
+          observed_at_ms: Date.now(),
+          opencode_go: {
+            rolling: { used_percent: 30, is_limited: false, resets_at_ms: Date.now() + 3_600_000 },
+            weekly: { used_percent: 100, is_limited: true, resets_at_ms: Date.now() + 86_400_000 },
+            monthly: { used_percent: 50, is_limited: false, resets_at_ms: Date.now() + 864_000_000 },
+          },
+        }],
+      }],
+    };
+  });
+  const openCode = OFFICIAL_PROVIDERS.find((p) => p.id === 'opencode')!;
+  const view = renderWithOmc(
+    <ApiConnectionBalanceSection
+      official={openCode}
+      isOpen
+      onToggle={() => {}}
+      balanceKey={{ draft: '', onDraftChange: () => {}, isStored: false, isRemoved: false, onRemovedChange: () => {} }}
+      baseURL="https://opencode.ai/inference/go/openai/v1"
+      keys={[{ id: 'k1', apiKey: 'sk-oc-draft', proxyUrl: '' }]}
+      isStoredDirty
+    />,
+  );
+  try {
+    expect(screen.getByText('OpenCode Go Usage')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Check usage' }));
+    expect(await screen.findByText('5-hour limit')).toBeTruthy();
+    expect(screen.getByText('Weekly limit')).toBeTruthy();
+    expect(screen.getByText('Monthly limit')).toBeTruthy();
+    expect(screen.getByText('70%')).toBeTruthy();
+    expect(screen.getByText('0%')).toBeTruthy();
+    expect(bodies).toEqual([{ base_url: 'https://opencode.ai/inference/go/openai/v1', keys: [{ key_index: 0, api_key: 'sk-oc-draft', proxy_url: '' }] }]);
+  } finally { view.unmount(); }
+});
+
+it('applies a stored balance reading only while the row credentials are unchanged', async () => {
+  const deepseekSpec = OFFICIAL_PROVIDERS.find((p) => p.id === 'deepseek')!;
+  const reading = {
+    providers: [{
+      provider_id: 'openai-compat-0',
+      official_provider: 'deepseek',
+      display_name: 'DeepSeek',
+      base_url: 'https://api.deepseek.com/v1',
+      keys: [{
+        key_index: 0,
+        key_mask: 'sk-d••••••••ey-a',
+        status: 'ok',
+        observed_at_ms: Date.now(),
+        deepseek: { is_available: true, balances: [{ currency: 'CNY', total_balance: '10.00', granted_balance: '0.00', topped_up_balance: '10.00' }] },
+      }],
+    }],
+  };
+
+  function CardHarness({ onStoredBalanceUpdated }: { onStoredBalanceUpdated: (item: ProviderBalanceItem) => void }) {
+    const [keyValue, setKeyValue] = React.useState('sk-ds-key-a');
+    return (
+      <>
+        <button type="button" onClick={() => setKeyValue('sk-ds-key-b')}>Rotate Key</button>
+        <ApiConnectionBalanceSection
+          official={deepseekSpec}
+          isOpen
+          onToggle={() => {}}
+          balanceKey={{ draft: '', onDraftChange: () => {}, isStored: false, isRemoved: false, onRemovedChange: () => {} }}
+          baseURL="https://api.deepseek.com/v1"
+          apiConnectionId="openai-compat-0"
+          keys={[{ id: 'k1', apiKey: keyValue, proxyUrl: '' }]}
+          isStoredDirty={false}
+          onStoredBalanceUpdated={onStoredBalanceUpdated}
+        />
+      </>
+    );
+  }
+
+  // Control: with the credentials unchanged, the stored reading reaches the page's cache.
+  {
+    const api = installOmcApi();
+    const held = api.hold('POST', '/management/providers/balances/refresh');
+    const onStoredBalanceUpdated = vi.fn();
+    const view = renderWithOmc(<CardHarness onStoredBalanceUpdated={onStoredBalanceUpdated} />);
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Check balance' }));
+      await held.arrived;
+      held.release(reading);
+      await waitFor(() => expect(onStoredBalanceUpdated).toHaveBeenCalledTimes(1));
+    } finally { view.unmount(); }
+  }
+
+  // Rotated before the reading lands: the old key's figure is dropped, and the page re-reads the
+  // server's cache instead. The re-read is the barrier that proves the response was handled.
+  {
+    const api = installOmcApi();
+    const held = api.hold('POST', '/management/providers/balances/refresh');
+    const onStoredBalanceUpdated = vi.fn();
+    const client = createTestQueryClient();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const view = renderWithOmc(<CardHarness onStoredBalanceUpdated={onStoredBalanceUpdated} />, { client });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Check balance' }));
+      await held.arrived;
+      fireEvent.click(screen.getByRole('button', { name: 'Rotate Key' }));
+      held.release(reading);
+      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['management-providers-balances'] }));
+      expect(onStoredBalanceUpdated).not.toHaveBeenCalled();
+    } finally { view.unmount(); }
+  }
+});
+
+it('releases only failed auto-batch signatures without retrying on re-renders until inputs change', async () => {
+  const api = installOmcApi();
+  const calls: Record<string, unknown>[] = [];
+  let failBatch = true;
+
+  api.on('POST', '/management/providers/balances/refresh', (request) => {
+    calls.push(request.body as Record<string, unknown>);
+    if (failBatch) {
+      return json({ error: 'provider is disabled', code: 'provider_disabled' }, 409);
+    }
+    return {
+      providers: [{
+        provider_id: 'openai-compat-0',
+        official_provider: 'deepseek',
+        display_name: 'DeepSeek A',
+        base_url: 'https://api.deepseek.com/v1',
+        keys: [{
+          key_index: 0,
+          key_mask: 'sk-ds••••••••0000',
+          status: 'ok',
+          observed_at_ms: Date.now(),
+          deepseek: { is_available: true, balances: [{ currency: 'CNY', total_balance: '88.00', granted_balance: '0.00', topped_up_balance: '88.00' }] },
+        }],
+      }],
+    };
+  });
+
+  const initialBalances: ProviderBalancesResponse = {
+    providers: [
+      {
+        provider_id: 'openai-compat-2',
+        official_provider: 'deepseek',
+        display_name: 'Already Fetched',
+        base_url: 'https://api.deepseek.com/v1',
+        keys: [{ key_index: 0, key_mask: 'sk-ds••••••••2222', status: 'ok', observed_at_ms: 1_000 }],
+      },
+      {
+        provider_id: 'openai-compat-0',
+        official_provider: 'deepseek',
+        display_name: 'DeepSeek A',
+        base_url: 'https://api.deepseek.com/v1',
+        keys: [{ key_index: 0, key_mask: 'sk-ds••••••••0000', status: 'unfetched' }],
+      },
+      {
+        provider_id: 'openai-compat-1',
+        official_provider: 'openrouter',
+        display_name: 'OpenRouter B',
+        base_url: 'https://openrouter.ai/api/v1',
+        keys: [{ key_index: 0, key_mask: 'sk-or••••••••1111', status: 'unfetched' }],
+      },
+    ],
+  };
+
+  function AutoRefreshHarness() {
+    const queryClient = useQueryClient();
+    const [balancesData, setBalancesData] = React.useState<ProviderBalancesResponse>(initialBalances);
+    const [disabledIds, setDisabledIds] = React.useState<Set<string>>(() => new Set());
+    const [renderTick, setRenderTick] = React.useState(0);
+
+    const refreshMutation = useMutation({
+      mutationFn: (payload: RefreshProviderBalancesPayload = {}) => omcHttpClient.refreshProviderBalances(payload),
+      onSuccess: (data, variables) => {
+        setBalancesData((prev) => mergeApiConnectionBalancesResponse(prev, data, variables));
+        queryClient.setQueryData(QUERY_KEYS.providerBalances, data);
+      },
+    });
+
+    useAutoRefreshApiConnectionBalances({
+      balancesData,
+      disabledConnectionIds: disabledIds,
+      isConnectionsReady: true,
+      refreshMutation,
+    });
+
+    return (
+      <>
+        <span data-testid="tick">{renderTick}</span>
+        <span data-testid="status-0">{balancesData.providers[1].keys[0].status}</span>
+        <button type="button" onClick={() => setRenderTick((n) => n + 1)}>Rerender</button>
+        <button type="button" onClick={() => { failBatch = false; setDisabledIds(new Set(['openai-compat-1'])); }}>
+          Sync disabled B
+        </button>
+      </>
+    );
+  }
+
+  const view = renderWithOmc(<AutoRefreshHarness />);
+  try {
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ provider_ids: ['openai-compat-0', 'openai-compat-1'] });
+
+    // Unrelated renders with unchanged inputs must not trigger a retry loop.
+    fireEvent.click(screen.getByRole('button', { name: 'Rerender' }));
+    await waitFor(() => expect(screen.getByTestId('tick').textContent).toBe('1'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toHaveLength(1);
+
+    // Once disabledConnectionIds reflects the concurrently disabled connection, the released
+    // enabled connection is retried cleanly without the disabled one.
+    fireEvent.click(screen.getByRole('button', { name: 'Sync disabled B' }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]).toEqual({ provider_ids: ['openai-compat-0'] });
+    await waitFor(() => expect(screen.getByTestId('status-0').textContent).toBe('ok'));
+  } finally { view.unmount(); }
+});
+
+it('routes manual drawer balance updates via live saved status even when editing snapshot stays stale', async () => {
+  const api = installOmcApi();
+  const initialStoredBalance: ProviderBalanceItem = {
+    provider_id: 'openai-compat-0',
+    official_provider: 'deepseek',
+    display_name: 'DeepSeek',
+    base_url: 'https://api.deepseek.com/v1',
+    keys: [{
+      key_index: 0,
+      key_mask: 'sk-ds••••••••1234',
+      status: 'ok',
+      observed_at_ms: 1_000,
+      deepseek: { is_available: true, balances: [{ currency: 'CNY', total_balance: '10.00', granted_balance: '2.00', topped_up_balance: '8.00' }] },
+    }],
+  };
+  const freshReading: ProviderBalanceItem = {
+    ...initialStoredBalance,
+    keys: [{
+      key_index: 0,
+      key_mask: 'sk-ds••••••••1234',
+      status: 'ok',
+      observed_at_ms: 2_000,
+      deepseek: { is_available: true, balances: [{ currency: 'CNY', total_balance: '110.00', granted_balance: '10.00', topped_up_balance: '100.00' }] },
+    }],
+  };
+
+  api.on('GET', '/management/providers/balances', () => ({ providers: [{ ...initialStoredBalance, disabled: true }] }));
+  api.on('POST', '/management/providers/balances/refresh', () => ({ providers: [freshReading] }));
+
+  function DrawerLiveStatusHarness() {
+    const t = useT();
+    const icons = useApiConnectionIconOverrides();
+    const editor = useApiConnectionManagement({ ...icons, t, toast, settleApiConnectionRow: () => {} });
+    const [liveDisabled, setLiveDisabled] = React.useState(true);
+    const [storedBalance, setStoredBalance] = React.useState<ProviderBalanceItem | undefined>(undefined);
+
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => editor.handleOpenEdit({
+            id: 'openai-compat-0',
+            family: 'openai-compatibility',
+            name: 'DeepSeek',
+            protocol: 'OpenAI Chat Completions',
+            base_url: 'https://api.deepseek.com/v1',
+            disabled: true,
+            key_configured: true,
+            key_entries: [{ index: 0, api_key: 'sk-ds-key-1234' }],
+          })}
+        >
+          Open Disabled Drawer
+        </button>
+        <button
+          type="button"
+          data-testid="remote-enable"
+          onClick={() => {
+            setLiveDisabled(false);
+            setStoredBalance(initialStoredBalance);
+          }}
+        >
+          Remote Enable
+        </button>
+        <ApiConnectionEditorDrawer
+          {...editor}
+          familyDisplayNames={{}}
+          storedBalance={storedBalance}
+          isStoredConnectionDisabled={liveDisabled}
+          onStoredBalanceUpdated={setStoredBalance}
+        />
+      </>
+    );
+  }
+
+  const client = createTestQueryClient();
+  client.setQueryData(['management-plugins'], { plugins: [] });
+  const view = renderWithOmc(<DrawerLiveStatusHarness />, { client });
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Open Disabled Drawer' }));
+    const balanceHead = await screen.findByRole('button', { name: /DeepSeek Balance/ });
+    fireEvent.click(balanceHead);
+    expect(await screen.findByText('¥10.00')).toBeTruthy();
+
+    // Another session enables the connection and supplies an enabled storedBalance while the
+    // drawer's editingApiConnection snapshot still has disabled: true.
+    fireEvent.click(screen.getByTestId('remote-enable'));
+    fireEvent.click(screen.getByRole('button', { name: 'Check balance' }));
+    expect(await screen.findByText('¥110.00')).toBeTruthy();
+  } finally { view.unmount(); }
+});

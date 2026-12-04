@@ -1,8 +1,9 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Route, Routes } from 'react-router-dom';
 import { installOmcApi, json, type OmcApi } from './support/omcApi';
 import { renderWithOmc } from './support/render';
+import { QUERY_KEYS } from '../src/api/queryKeys';
 import { RankingPage } from '../src/pages/ranking/RankingPage';
 import { ThemeProvider } from '../src/theme/ThemeContext';
 import type {
@@ -63,8 +64,8 @@ const ACTIVE_STATUS: RankingStatus = {
   },
 };
 
-const LEADERBOARD_OVERALL: RankingLeaderboardResponse = {
-  board: 'overall',
+const LEADERBOARD_COST: RankingLeaderboardResponse = {
+  board: 'cost',
   period: 'today',
   start: '2026-04-20',
   end: '2026-04-20',
@@ -75,15 +76,7 @@ const LEADERBOARD_OVERALL: RankingLeaderboardResponse = {
     client_id: 'cli_self',
     display_name: 'SelfRunner',
     avatar_id: '02',
-    metric: '91.40',
-    details: {
-      total_tokens: '450000',
-      request_count: '120',
-      success_rate: '99.17',
-      cache_read_rate: '42.00',
-      ttft_mean_ms: '340.00',
-      latency_mean_ms: '1420.00',
-    },
+    metric: '18.40',
   },
   entries: [
     {
@@ -92,31 +85,15 @@ const LEADERBOARD_OVERALL: RankingLeaderboardResponse = {
       display_name: 'TopLeader',
       avatar_id: '01',
       avatar_url: 'https://avatars.githubusercontent.com/u/9919?v=4',
-      reporting_clients: ['oh-my-cpa', 'keeper'],
-      metric: '96.25',
-      details: {
-        total_tokens: '12000000',
-        request_count: '5400',
-        success_rate: '99.80',
-        cache_read_rate: '64.20',
-        ttft_mean_ms: '280.00',
-        latency_mean_ms: '1120.00',
-      },
+      reporting_clients: ['oh-my-cpa', 'keeper', 'easy-cliproxyapi', 'ecpa'],
+      metric: '1234.50',
     },
     {
       rank: 2,
       client_id: 'cli_self',
       display_name: 'SelfRunner',
       avatar_id: '02',
-      metric: '91.40',
-      details: {
-        total_tokens: '450000',
-        request_count: '120',
-        success_rate: '99.17',
-        cache_read_rate: '42.00',
-        ttft_mean_ms: '340.00',
-        latency_mean_ms: '1420.00',
-      },
+      metric: '18.40',
     },
   ],
   total_entries: 2,
@@ -173,9 +150,9 @@ describe('RankingPage workflows', () => {
     let currentStatus = NOT_JOINED_STATUS;
     api.on('GET', '/management/ranking/status', () => currentStatus);
     api.on('GET', '/management/ranking/leaderboard', () => ({
-      ...LEADERBOARD_OVERALL,
+      ...LEADERBOARD_COST,
       my_client_id: currentStatus.client_id,
-      my_entry: currentStatus.client_id ? LEADERBOARD_OVERALL.my_entry : null,
+      my_entry: currentStatus.client_id ? LEADERBOARD_COST.my_entry : null,
     }));
     api.on('GET', '/management/ranking/preview', () => PREVIEW);
     api.on('POST', '/management/ranking/register/start', ({ body }) => {
@@ -199,17 +176,26 @@ describe('RankingPage workflows', () => {
 
     mount('/ranking');
 
-    // The leader stands on the podium and keeps its row in the full standings below it.
-    expect(await screen.findAllByText('TopLeader')).toHaveLength(2);
-    const clientMarks = within(screen.getByTestId('ranking-row-clients')).getAllByRole('img');
+    // The leader stands on the podium, leads the three specialty cards (this service answers every
+    // board alike) and keeps its row in the full standings below them.
+    expect(await screen.findAllByText('TopLeader')).toHaveLength(5);
+    const clientList = screen.getByTestId('ranking-row-clients');
+    const clientMarks = within(clientList).getAllByRole('img');
     expect(clientMarks.map((mark) => mark.getAttribute('data-tip'))).toEqual([
       'This user reports via the Oh-My-CPA client',
       'This user reports via the Keeper client',
+      'This user reports via the EasyCLIProxyAPI client',
     ]);
     expect(clientMarks.map((mark) => mark.getAttribute('aria-label'))).toEqual([
       'This user reports via the Oh-My-CPA client',
       'This user reports via the Keeper client',
+      'This user reports via the EasyCLIProxyAPI client',
     ]);
+    const ecpaImg = clientList.querySelector('img[aria-hidden="true"]');
+    expect(ecpaImg).not.toBeNull();
+    expect(ecpaImg?.getAttribute('width')).toBe('12');
+    expect(ecpaImg?.getAttribute('height')).toBe('12');
+    expect(ecpaImg?.getAttribute('src')).toBeTruthy();
     // A seat shows its GitHub avatar through the console, and the service's own when that fails.
     const podiumAvatar = screen.getByTestId('ranking-podium').querySelector('img')!;
     expect(podiumAvatar.getAttribute('src')).toBe('/api/v1/management/ranking/avatars/github/9919?v=4');
@@ -254,7 +240,7 @@ describe('RankingPage workflows', () => {
 
       let pollCount = 0;
       api.on('GET', '/management/ranking/status', () => currentStatus);
-      api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_OVERALL);
+      api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
       api.on('POST', '/management/ranking/register/start', () => {
         // The popup opens synchronously on the click before the backend issues authorize_url.
         expect(openSpy).toHaveBeenCalledWith('', 'omc-ranking-github', expect.stringContaining('popup'));
@@ -308,7 +294,7 @@ describe('RankingPage workflows', () => {
     vi.spyOn(window, 'open').mockImplementation(() => authWindow as unknown as Window);
 
     api.on('GET', '/management/ranking/status', () => currentStatus);
-    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_OVERALL);
+    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
     api.on('POST', '/management/ranking/register/start', () => {
       currentStatus = pending;
       return pending;
@@ -367,7 +353,7 @@ describe('RankingPage workflows', () => {
     vi.spyOn(window, 'open').mockImplementation(() => authWindow as unknown as Window);
 
     api.on('GET', '/management/ranking/status', () => currentStatus);
-    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_OVERALL);
+    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
     api.on('POST', '/management/ranking/register/start', () => {
       currentStatus = pending;
       return pending;
@@ -410,7 +396,7 @@ describe('RankingPage workflows', () => {
 
       let pollCount = 0;
       api.on('GET', '/management/ranking/status', () => currentStatus);
-      api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_OVERALL);
+      api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
       api.on('POST', '/management/ranking/register/start', () => {
         currentStatus = pending;
         return pending;
@@ -486,7 +472,7 @@ describe('RankingPage workflows', () => {
       }
       return currentStatus;
     });
-    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_OVERALL);
+    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
     api.on('POST', '/management/ranking/register/start', () => {
       currentStatus = pending;
       return pending;
@@ -539,7 +525,7 @@ describe('RankingPage workflows', () => {
 
       let pollCount = 0;
       api.on('GET', '/management/ranking/status', () => currentStatus);
-      api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_OVERALL);
+      api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
       api.on('POST', '/management/ranking/register/start', () => {
         currentStatus = pending;
         return pending;
@@ -575,9 +561,150 @@ describe('RankingPage workflows', () => {
     }
   });
 
+  it('leads with usage, opens a seat across every board, and opens a specialty over either headline board', async () => {
+    const metrics: Record<RankingLeaderboardResponse['board'], Record<string, string>> = {
+      cost: { cli_top: '1234.50', cli_self: '18.40' },
+      usage: { cli_top: '12000000', cli_self: '450000' },
+      // The seat stands outside the cache board's published standings.
+      cache: { cli_top: '64.20' },
+      success: { cli_top: '99.10', cli_self: '97.30' },
+      ttft: { cli_self: '340.00', cli_top: '512.00' },
+    };
+    api.on('GET', '/management/ranking/status', () => ACTIVE_STATUS);
+    api.on('GET', '/management/ranking/leaderboard', ({ query }) => {
+      const board = query.get('board') as RankingLeaderboardResponse['board'];
+      const entries = Object.entries(metrics[board]).map(([clientId, metric], index) => ({
+        ...LEADERBOARD_COST.entries.find((entry) => entry.client_id === clientId)!,
+        rank: index + 1,
+        metric,
+      }));
+      return { ...LEADERBOARD_COST, board, my_entry: null, entries, total_entries: entries.length };
+    });
+
+    // A link to the retired overall board lands on the default usage board.
+    mount('/ranking?board=overall');
+    const tabs = await screen.findByTestId('ranking-board-tabs');
+    expect(within(tabs).getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Usage', 'Total Cost']);
+    expect(within(tabs).getByRole('tab', { name: 'Usage' }).getAttribute('aria-selected')).toBe('true');
+    const row = (clientId: string) => document.querySelector<HTMLElement>(`[role="row"][data-ranking-client="${clientId}"]`);
+    await waitFor(() => expect(row('cli_self')?.textContent).toContain('450.00 K'));
+    // The podium's three keep their rows in the list.
+    expect(row('cli_top')).not.toBeNull();
+
+    // The reader's own seat opens their standing on every board of the period.
+    fireEvent.click(screen.getByTestId('ranking-seat-btn'));
+    const seat = await screen.findByTestId('ranking-seat-drawer');
+    await waitFor(() => expect(within(seat).getByTestId('ranking-seat-board-cost').textContent).toContain('$18.40'));
+    expect(within(seat).getByTestId('ranking-seat-rank').textContent).toBe('Usage No. 2');
+    expect(within(seat).getByTestId('ranking-seat-board-cache').textContent).toContain('Not ranked');
+    expect(within(seat).getByTestId('ranking-seat-board-ttft').textContent).toContain('340 ms');
+    // Another board's card takes the page to that board.
+    fireEvent.click(within(seat).getByTestId('ranking-seat-board-cost'));
+    await waitFor(() => expect(within(tabs).getByRole('tab', { name: 'Total Cost' }).getAttribute('aria-selected')).toBe('true'));
+    await waitFor(() => expect(row('cli_top')?.textContent).toContain('$1,234.50'));
+
+    // The specialty boards stand under the cost board too, and close back onto it.
+    fireEvent.click(screen.getByTestId('ranking-specialty-ttft'));
+    const modal = await screen.findByRole('dialog', { name: 'First-Token Latency' });
+    expect(await within(modal).findByText('340 ms')).toBeTruthy();
+    fireEvent.keyDown(modal, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'First-Token Latency' })).toBeNull());
+    expect(within(tabs).getByRole('tab', { name: 'Total Cost' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('withdraws from the own seat drawer once, leaves a seat opened meanwhile open, and a refresh sent before it never brings the seat back', async () => {
+    let currentStatus = ACTIVE_STATUS;
+    let isWithdrawn = false;
+    const lateRefreshes: Array<() => void> = [];
+    const board = (board: string, withSelf: boolean): RankingLeaderboardResponse => ({
+      ...LEADERBOARD_COST,
+      board: board as RankingLeaderboardResponse['board'],
+      my_entry: withSelf ? LEADERBOARD_COST.my_entry : null,
+      entries: withSelf ? LEADERBOARD_COST.entries : [LEADERBOARD_COST.entries[0]!],
+      total_entries: withSelf ? 2 : 1,
+    });
+    api.on('GET', '/management/ranking/status', () => currentStatus);
+    api.on('GET', '/management/ranking/leaderboard', ({ query }) => {
+      const name = query.get('board')!;
+      if (query.get('refresh') === 'true') {
+        // The refresh read the standings before the withdrawal and answers after it.
+        return new Promise<Response>((resolve) => lateRefreshes.push(() => resolve(json(board(name, true)))));
+      }
+      return board(name, !isWithdrawn);
+    });
+    const withdrawal = api.hold('POST', '/management/ranking/withdraw');
+    api.on('POST', '/management/ranking/withdraw', () => {
+      isWithdrawn = true;
+      currentStatus = { ...ACTIVE_STATUS, participation_state: 'withdrawn', reporting_enabled: false, config_revision: 4 };
+      return currentStatus;
+    });
+    const row = (clientId: string) => document.querySelector(`[role="row"][data-ranking-client="${clientId}"]`);
+
+    mount('/ranking');
+    await waitFor(() => expect(row('cli_self')).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(lateRefreshes.length).toBe(5));
+    // A second press while the first refresh is out sends nothing more.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    // Another participant's seat offers no seat lifecycle.
+    fireEvent.click(row('cli_top')!);
+    const other = await screen.findByTestId('ranking-seat-drawer');
+    expect(within(other).queryByTestId('ranking-seat-withdraw-btn')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('ranking-seat-btn'));
+    const seat = await screen.findByTestId('ranking-seat-drawer');
+    await waitFor(() => expect(within(seat).getByText('SelfRunner')).toBeTruthy());
+    fireEvent.click(within(seat).getByTestId('ranking-seat-withdraw-btn'));
+    // The popover's confirm button joins the trigger of the same name.
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Withdraw Seat' })).toHaveLength(2));
+    const confirm = screen.getAllByRole('button', { name: 'Withdraw Seat' }).at(-1)!;
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await withdrawal.arrived;
+
+    // Another seat opened while the withdrawal is out stays open when it lands.
+    fireEvent.click(row('cli_top')!);
+    await waitFor(() => expect(within(screen.getByTestId('ranking-seat-drawer')).getByText('TopLeader')).toBeTruthy());
+    await act(async () => withdrawal.release());
+    await waitFor(() => expect(screen.queryByTestId('ranking-seat-btn')).toBeNull());
+    const drawer = screen.getByTestId('ranking-seat-drawer');
+    expect(drawer.hasAttribute('data-closed')).toBe(false);
+    expect(within(drawer).getByText('TopLeader')).toBeTruthy();
+    expect(lateRefreshes).toHaveLength(5);
+    expect(api.requests.filter((r) => r.method === 'POST' && r.path === '/management/ranking/withdraw')).toHaveLength(1);
+    await waitFor(() => expect(row('cli_self')).toBeNull());
+
+    await act(async () => {
+      for (const release of lateRefreshes) release();
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh', hidden: true }).getAttribute('aria-busy')).toBe('false'));
+    expect(row('cli_self')).toBeNull();
+    expect(screen.queryByTestId('ranking-seat-btn')).toBeNull();
+  });
+
+  it('keeps the boards a refresh did read when another board fails', async () => {
+    let isRefreshed = false;
+    api.on('GET', '/management/ranking/status', () => ACTIVE_STATUS);
+    api.on('GET', '/management/ranking/leaderboard', ({ query }) => {
+      const board = query.get('board') as RankingLeaderboardResponse['board'];
+      if (query.get('refresh') === 'true' && board === 'ttft') {
+        return json({ error: 'cache warming up', code: 'ranking_unavailable' }, 503);
+      }
+      if (query.get('refresh') === 'true') isRefreshed = true;
+      const leader = { ...LEADERBOARD_COST.entries[0]!, display_name: isRefreshed ? 'FreshLeader' : 'TopLeader' };
+      return { ...LEADERBOARD_COST, board, entries: [leader, LEADERBOARD_COST.entries[1]!] };
+    });
+
+    mount('/ranking');
+    expect((await screen.findAllByText('TopLeader')).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect((await screen.findAllByText('FreshLeader')).length).toBeGreaterThan(0);
+  });
+
   it('loads snapshots on demand in a dialog and returns to the drawer on close', async () => {
     api.on('GET', '/management/ranking/status', () => NOT_JOINED_STATUS);
-    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_OVERALL);
+    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
     api.on('GET', '/management/ranking/preview', ({ query }) => query.get('day') === 'yesterday' ? {
       ...PREVIEW,
       utc_day: '2026-04-19',
@@ -585,8 +712,8 @@ describe('RankingPage workflows', () => {
     } : PREVIEW);
 
     mount('/ranking');
-    fireEvent.click(await screen.findByRole('button', { name: 'Manage' }));
-    const drawer = await screen.findByRole('dialog', { name: 'Participation & Sync' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Ranking Settings' });
     expect(within(drawer).queryByRole('textbox')).toBeNull();
     expect(within(drawer).queryByText('claude-sonnet-4-6')).toBeNull();
     expect(api.requests.some((r) => r.path === '/management/ranking/preview')).toBe(false);
@@ -602,14 +729,14 @@ describe('RankingPage workflows', () => {
     fireEvent.click(preview.getByRole('button', { name: 'Close' }));
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Snapshot Preview' })).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Participation & Sync' })).toBe(drawer);
+      expect(screen.getByRole('dialog', { name: 'Ranking Settings' })).toBe(drawer);
     });
   });
 
   it('toggles reporting switch and runs manual sync from participation management drawer', async () => {
     let currentStatus = ACTIVE_STATUS;
     api.on('GET', '/management/ranking/status', () => currentStatus);
-    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_OVERALL);
+    api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
     api.on('PUT', '/management/ranking/settings', ({ body }) => {
       const payload = body as { reporting_enabled?: boolean };
       currentStatus = {
@@ -646,5 +773,245 @@ describe('RankingPage workflows', () => {
       expect((put?.body as { reporting_enabled?: boolean } | undefined)?.reporting_enabled).toBe(false);
       expect(screen.getByTestId('ranking-reporting-switch').getAttribute('aria-checked')).toBe('false');
     });
+  });
+
+  it('refreshes local Today totals, drawer days, and open preview across UTC midnight without clicking Refresh', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.UTC(2026, 11, 1, 23, 59, 55) });
+    try {
+      const dec1Day = { ...ACTIVE_STATUS.today, utc_day: '2026-12-01', local_tokens: 450_000, committed_tokens: 450_000 };
+      const dec2Day = { ...ACTIVE_STATUS.today, utc_day: '2026-12-02', local_tokens: 7_000, committed_tokens: 7_000 };
+      let isNextDay = false;
+
+      api.on('GET', '/management/ranking/status', () => (isNextDay
+        ? { ...ACTIVE_STATUS, today: dec2Day, yesterday: dec1Day }
+        : { ...ACTIVE_STATUS, today: dec1Day, yesterday: { ...BASE_DAY, utc_day: '2026-11-30' } }));
+      api.on('GET', '/management/ranking/leaderboard', ({ query }) => ({
+        ...LEADERBOARD_COST,
+        board: (query.get('board') ?? 'cost') as RankingLeaderboardResponse['board'],
+        period: (query.get('period') ?? 'today') as RankingLeaderboardResponse['period'],
+        start: isNextDay ? '2026-12-02' : '2026-12-01',
+        end: isNextDay ? '2026-12-02' : '2026-12-01',
+        generated_at: isNextDay ? '2026-12-02T00:00:15Z' : '2026-12-01T23:59:55Z',
+        entries: [
+          {
+            ...LEADERBOARD_COST.entries[0]!,
+            display_name: isNextDay ? 'MidnightLeader' : 'TopLeader',
+          },
+          LEADERBOARD_COST.entries[1]!,
+        ],
+      }));
+      api.on('GET', '/management/ranking/preview', () => (isNextDay
+        ? {
+            ...PREVIEW,
+            utc_day: '2026-12-02',
+            total_tokens: 7_000,
+            items: [{ ...PREVIEW.items[0]!, model: 'dec2-model', total_tokens: '7000' }],
+          }
+        : {
+            ...PREVIEW,
+            utc_day: '2026-12-01',
+            total_tokens: 450_000,
+            items: [{ ...PREVIEW.items[0]!, model: 'dec1-model', total_tokens: '450000' }],
+          }));
+
+      mount('/ranking');
+      expect(await screen.findByText('Today 450.00 K')).toBeTruthy();
+      expect((await screen.findAllByText('TopLeader')).length).toBeGreaterThan(0);
+
+      // Open the participation drawer and snapshot preview before midnight so both stay mounted across the cut.
+      fireEvent.click(screen.getByTestId('ranking-manage-btn'));
+      const drawer = await screen.findByTestId('ranking-manage-drawer');
+      expect(within(drawer).getByTestId('ranking-day-2026-12-01')).toBeTruthy();
+      expect(within(drawer).getByTestId('ranking-day-2026-11-30')).toBeTruthy();
+
+      fireEvent.click(within(drawer).getByTestId('ranking-open-preview-btn'));
+      const preview = within(await screen.findByRole('dialog', { name: 'Snapshot Preview' }));
+      expect(await preview.findByText('dec1-model')).toBeTruthy();
+
+      isNextDay = true;
+      vi.setSystemTime(Date.UTC(2026, 11, 2, 0, 0, 15));
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect((await screen.findAllByText('MidnightLeader')).length).toBeGreaterThan(0);
+      expect(await screen.findByText('Today 7.00 K')).toBeTruthy();
+      expect(screen.queryByText('Today 450.00 K')).toBeNull();
+      expect(within(drawer).getByTestId('ranking-day-2026-12-02')).toBeTruthy();
+      expect(within(drawer).getByTestId('ranking-day-2026-12-01')).toBeTruthy();
+      expect(within(drawer).queryByTestId('ranking-day-2026-11-30')).toBeNull();
+      expect(await preview.findByText('dec2-model')).toBeTruthy();
+      expect(preview.queryByText('dec1-model')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('revalidates local status at UTC midnight on the week board without extra same-day reads', async () => {
+    // Tuesday 2026-12-01 23:59:30 UTC: the week board rolls on Monday, while local status cuts at midnight.
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.UTC(2026, 11, 1, 23, 59, 30) });
+    try {
+      const dec1Day = { ...ACTIVE_STATUS.today, utc_day: '2026-12-01', local_tokens: 450_000 };
+      const dec2Day = { ...ACTIVE_STATUS.today, utc_day: '2026-12-02', local_tokens: 7_000 };
+      let isNextDay = false;
+
+      api.on('GET', '/management/ranking/status', () => (isNextDay
+        ? { ...ACTIVE_STATUS, today: dec2Day, yesterday: dec1Day }
+        : { ...ACTIVE_STATUS, today: dec1Day, yesterday: { ...BASE_DAY, utc_day: '2026-11-30' } }));
+      api.on('GET', '/management/ranking/leaderboard', ({ query }) => ({
+        ...LEADERBOARD_COST,
+        board: (query.get('board') ?? 'cost') as RankingLeaderboardResponse['board'],
+        period: (query.get('period') ?? 'week') as RankingLeaderboardResponse['period'],
+        start: '2026-11-30',
+        end: '2026-12-07',
+      }));
+      api.on('GET', '/management/ranking/preview', () => PREVIEW);
+
+      mount('/ranking?period=week');
+      expect(await screen.findByText('Today 450.00 K')).toBeTruthy();
+      expect((await screen.findAllByText('TopLeader')).length).toBeGreaterThan(0);
+
+      const statusReads = () => api.requests.filter((r) => r.path === '/management/ranking/status').length;
+      const weekBoardReads = () => api.requests.filter(
+        (r) => r.path === '/management/ranking/leaderboard' && r.query.get('board') === 'usage' && r.query.get('period') === 'week',
+      ).length;
+      const previewReads = () => api.requests.filter((r) => r.path === '/management/ranking/preview').length;
+
+      expect(statusReads()).toBe(1);
+      expect(weekBoardReads()).toBe(1);
+      expect(previewReads()).toBe(0);
+
+      // Ordinary visible-clock ticks within the same UTC day must not re-read status.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(statusReads()).toBe(1);
+      expect(weekBoardReads()).toBe(1);
+      expect(previewReads()).toBe(0);
+
+      // Crossing UTC midnight on the visible clock's 15s tick revalidates status even on the week
+      // board, and the next tick on the new day (00:00:15) does not trigger another read.
+      isNextDay = true;
+      await vi.advanceTimersByTimeAsync(25_000);
+
+      expect(await screen.findByText('Today 7.00 K')).toBeTruthy();
+      expect(screen.queryByText('Today 450.00 K')).toBeNull();
+      expect(statusReads()).toBe(2);
+      expect(weekBoardReads()).toBe(1);
+      expect(previewReads()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a completed participation change when an in-flight UTC midnight status read finishes late', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.UTC(2026, 11, 1, 23, 59, 55) });
+    try {
+      const dec1Day = { ...ACTIVE_STATUS.today, utc_day: '2026-12-01', local_tokens: 450_000 };
+      const dec2Day = { ...ACTIVE_STATUS.today, utc_day: '2026-12-02', local_tokens: 7_000 };
+      const preMutationDay2: RankingStatus = {
+        ...ACTIVE_STATUS,
+        reporting_enabled: true,
+        participation_state: 'active',
+        today: dec2Day,
+        yesterday: dec1Day,
+      };
+      const pausedDay2: RankingStatus = {
+        ...preMutationDay2,
+        reporting_enabled: false,
+        participation_state: 'paused',
+        config_revision: ACTIVE_STATUS.config_revision + 1,
+      };
+      let currentStatus: RankingStatus = { ...ACTIVE_STATUS, today: dec1Day, yesterday: { ...BASE_DAY, utc_day: '2026-11-30' } };
+
+      api.on('GET', '/management/ranking/status', () => currentStatus);
+      api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
+      api.on('PUT', '/management/ranking/settings', () => {
+        currentStatus = pausedDay2;
+        return pausedDay2;
+      });
+
+      const { client } = mount('/ranking');
+      expect(await screen.findByText('Today 450.00 K')).toBeTruthy();
+
+      fireEvent.click(screen.getByTestId('ranking-manage-btn'));
+      expect(await screen.findByTestId('ranking-manage-drawer')).toBeTruthy();
+
+      // Hold the midnight status revalidation in flight while the operator pauses reporting.
+      const heldRolloverRead = api.hold('GET', '/management/ranking/status');
+      vi.setSystemTime(Date.UTC(2026, 11, 2, 0, 0, 15));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await heldRolloverRead.arrived;
+
+      fireEvent.click(screen.getByTestId('ranking-reporting-switch'));
+      await waitFor(() => {
+        expect(screen.getByTestId('ranking-reporting-switch').getAttribute('aria-checked')).toBe('false');
+        expect(screen.getByTestId('ranking-participation-state').textContent).toBe('Paused');
+        expect(screen.getByText('Today 7.00 K')).toBeTruthy();
+      });
+
+      // Wait for the released pre-mutation response body to finish decoding and flush all resulting
+      // query and React updates before checking that the paused state was preserved.
+      const staleResponse = json(preMutationDay2);
+      const readJson = staleResponse.json.bind(staleResponse);
+      let resolveJsonDone!: () => void;
+      const jsonDone = new Promise<void>((resolve) => { resolveJsonDone = resolve; });
+      staleResponse.json = () => readJson().finally(resolveJsonDone);
+
+      await act(async () => {
+        heldRolloverRead.release(staleResponse);
+        await jsonDone;
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(client.getQueryData<RankingStatus>(QUERY_KEYS.rankingStatus)?.participation_state).toBe('paused');
+      expect(screen.getByTestId('ranking-reporting-switch').getAttribute('aria-checked')).toBe('false');
+      expect(screen.getByTestId('ranking-participation-state').textContent).toBe('Paused');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a pending initial pre-midnight status fetch so UTC midnight does not keep the previous day totals', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.UTC(2026, 11, 1, 23, 59, 55) });
+    try {
+      const dec1Status: RankingStatus = {
+        ...ACTIVE_STATUS,
+        today: { ...ACTIVE_STATUS.today, utc_day: '2026-12-01', local_tokens: 450_000 },
+        yesterday: { ...BASE_DAY, utc_day: '2026-11-30' },
+      };
+      const dec2Status: RankingStatus = {
+        ...ACTIVE_STATUS,
+        today: { ...ACTIVE_STATUS.today, utc_day: '2026-12-02', local_tokens: 7_000 },
+        yesterday: dec1Status.today,
+      };
+
+      const heldInitialRead = api.hold('GET', '/management/ranking/status');
+      api.on('GET', '/management/ranking/status', () => dec2Status);
+      api.on('GET', '/management/ranking/leaderboard', () => LEADERBOARD_COST);
+
+      const { client } = mount('/ranking');
+      await heldInitialRead.arrived;
+      expect(client.getQueryData(QUERY_KEYS.rankingStatus)).toBeUndefined();
+
+      // Midnight lands while the initial status fetch is still in flight (no cached data yet).
+      vi.setSystemTime(Date.UTC(2026, 11, 2, 0, 0, 15));
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect(await screen.findByText('Today 7.00 K')).toBeTruthy();
+
+      // Releasing the cancelled pre-midnight initial response must not overwrite the new day's totals.
+      const staleResponse = json(dec1Status);
+      const readJson = staleResponse.json.bind(staleResponse);
+      let resolveJsonDone!: () => void;
+      const jsonDone = new Promise<void>((resolve) => { resolveJsonDone = resolve; });
+      staleResponse.json = () => readJson().finally(resolveJsonDone);
+
+      await act(async () => {
+        heldInitialRead.release(staleResponse);
+        await jsonDone;
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(client.getQueryData<RankingStatus>(QUERY_KEYS.rankingStatus)?.today.utc_day).toBe('2026-12-02');
+      expect(screen.getByText('Today 7.00 K')).toBeTruthy();
+      expect(screen.queryByText('Today 450.00 K')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

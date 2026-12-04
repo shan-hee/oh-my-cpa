@@ -211,7 +211,7 @@ weights; a page does not restyle one into another with a class.
 
 | Variant | Use it for | Never for |
 | --- | --- | --- |
-| `primary` | The one action that finishes the page's, dialog's or drawer's task: Save, Create, Sign in, Add provider. At most one per region. | A toggled state, a current page, a second action beside the first |
+| `primary` | The one action that finishes the page's, dialog's or drawer's task: Save, Create, Sign in, Add API Connection. At most one per region. | A toggled state, a current page, a second action beside the first |
 | `secondary` (default) | Every other labelled action, and the standing tools of a page header or toolbar (`ToolButton`) | Actions repeated on every row |
 | `ghost` | Actions that live inside content: a row's actions (`.row-actions` with `row-action-btn` for a glyph), a card head's action, the shell header (`HeaderAction`), menu rows | The page's main action |
 | `active` | The on state of a tool that toggles (`aria-pressed`) or a disclosure that is open: a filter panel, line wrap, an expanded restore | Anything that is not a toggle |
@@ -400,6 +400,10 @@ A tooltip earns its place when it:
 
 It does not repeat visible text, restate what the control's label already says ("click to
 filter", "click to select"), carry content the reader needs to complete a task, or hold an action.
+One exception: a stacked-column readout pinned by a tap stays open for reading, and its rows choose
+the series they name, because a finger cannot hit a segment a few pixels tall. On a plot too
+narrow to hold it beside a column, the readout docks above the plot, or below it when the screen
+has no room above, so it never covers the columns.
 The delegated layers and `Tooltip` refuse to open a plain hint whose text equals the trigger's own
 visible text, so an exact count beside a count already printed in full stays quiet on its own.
 
@@ -464,13 +468,22 @@ Charts are the exception. A chart's marks are hundreds of SVG nodes, so a new da
 once inside an element-scoped view transition
 ([`useChartMorph`](../../web/src/charts/useChartMorph.ts)) that cross-fades the chart on the
 compositor, and the chart library's own tween stays off. Where motion is reduced the new data simply
-lands, and so does a cross-fade where scoped transitions are missing. A stacked bar chart whose next
-drawing keeps its buckets and some of its series (a series picked out of the stack, a legend toggle,
-another metric, a revision) glides instead ([`barGlide`](../../web/src/charts/barGlide.tsx)): each
-segment drawn on both sides travels from its old box to its new one on one Web Animations transform,
-an arriving segment fades in where it belongs once the others are nearly home, and a leaving one
-goes at once, so the reader sees the same bars change rather than one picture replace another.
-Another grouping, window or bucket size, or more segments than a frame can move, still cross-fades.
+lands, and so does a cross-fade where scoped transitions are missing.
+
+Stacked columns over time are the console's own drawing
+([`StackedColumns`](../../web/src/charts/StackedColumns.tsx)) rather than a library's, because they
+are read by running along them. The column under the pointer, a finger or the arrow keys is picked
+up onto the selected plate at once while the others step back - their colour mixed toward the
+ground, never faded - and one readout glides beside it on the `answer` spring. A pointer on a segment
+reads that series: the rest of its column steps back too, its row leads the readout and a click
+chooses it; the arrow keys reach the same with up and down. Empty plot above the columns reads
+nothing under a cursor. A finger reads the whole column band under it at any height and pins that
+reading; the readout's rows then choose a series. A chosen series stays lit in every column while
+another is read. A share too thin to
+draw apart from its neighbours is left out of the drawing, never out of the readout. A new drawing eases each segment to
+its new height a beat after its left neighbour, and the first one grows out of the baseline once it
+is on screen, so a poll, a regrouping or a series picked out of the stack reads as the same columns
+changing. A drawing with more segments than a frame can move lands at once.
 
 The request list is the other exception. Its rows are virtualized and placed by transforms the list
 owns, so a record arriving at the live edge is carried in by the list itself

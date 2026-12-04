@@ -6,6 +6,7 @@ import {
   RouterProvider,
   Navigate,
   Outlet,
+  useLocation,
 } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { getAppConfig } from './types/config';
@@ -13,6 +14,7 @@ import { AuthGate } from './components/common/AuthGate';
 import { RouteErrorPage } from './components/common/RouteErrorPage';
 import { DemoNotice } from './components/common/DemoNotice';
 import { ConfirmDialogHost, Toaster } from './components/feedback';
+import { TooltipProvider } from './components/ui/tooltip';
 // Eager: it stands in for the shell while the shell's own download and the stored preferences are
 // in flight. It reads the locale, so a language change re-renders it rather than recreating the router.
 import { ShellLoading } from './components/common/ShellLoading';
@@ -21,7 +23,7 @@ import {
   AppLayout,
   UsageEventsPage,
   PricingPage,
-  ProvidersPage,
+  ApiConnectionsPage,
   ApiKeysPage,
   DashboardPage,
   InsightsPage,
@@ -102,17 +104,25 @@ const ConsoleIndexRedirect: React.FC = () => {
   return <Navigate to={target} replace />;
 };
 
+/** Preserve bookmarked connection details without re-encoding the query string. */
+const LegacyApiConnectionsRedirect: React.FC = () => {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: '/api-connections', search, hash }} replace />;
+};
+
 const ThemedShell: React.FC = () => (
   <MotionProvider>
-    <ScrollSmoothingSync />
-    <DemoNotice />
-    <Toaster />
-    <ConfirmDialogHost />
-    <TokenDisplayProvider>
-      <CurrencyDisplayProvider>
-        <AppRoutes />
-      </CurrencyDisplayProvider>
-    </TokenDisplayProvider>
+    <TooltipProvider delay={350} closeDelay={0}>
+      <ScrollSmoothingSync />
+      <DemoNotice />
+      <Toaster />
+      <ConfirmDialogHost />
+      <TokenDisplayProvider>
+        <CurrencyDisplayProvider>
+          <AppRoutes />
+        </CurrencyDisplayProvider>
+      </TokenDisplayProvider>
+    </TooltipProvider>
   </MotionProvider>
 );
 
@@ -136,7 +146,8 @@ const AppRoutes: React.FC = () => {
         { path: 'playground', element: <PlaygroundPage /> },
         { path: 'agent', element: <AgentPage /> },
         { path: 'model-square', element: <ModelSquarePage /> },
-        { path: 'ai-providers', element: <ProvidersPage /> },
+        { path: 'api-connections', element: <ApiConnectionsPage /> },
+        { path: 'ai-providers', element: <LegacyApiConnectionsRedirect /> },
         { path: 'api-keys', element: <ApiKeysPage /> },
         { path: 'routing', element: <RoutingPage /> },
         { path: 'oauth-management', element: <OAuthManagementPage /> },

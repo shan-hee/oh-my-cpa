@@ -1,9 +1,9 @@
 import React from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import clsx from 'clsx';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { TabsList, TabsRoot, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { api, apiErrorCode, describeError } from '../../api/client';
 import { QUERY_KEYS } from '../../api/queryKeys';
 import { MetaLine } from '../../components/common/MetaLine';
@@ -33,17 +33,27 @@ import type { MessageKey } from '../../i18n/catalog';
 import { isDemoMode } from '../../types/demoMode';
 import { useTokenDisplayStyle } from '../../types/tokenDisplayContext';
 import {
+  RANKING_BOARDS,
   RANKING_PERIODS,
+  RANKING_PRIMARY_BOARDS,
+  RANKING_SPECIALTY_BOARDS,
   describeRankingRollover,
   describeRankingWindow,
   filterRankingEntries,
   formatRankingCount,
   formatRankingExactCount,
-  isRankingBoard,
+  formatRankingUTCDay,
+  indexRankingReadings,
   isRankingPeriod,
+  isRankingSpecialtyBoard,
   rankingParticipationTone,
+  rankingUTCDayStaleTime,
   type RankingBoard,
+  type RankingLeaderboardEntry,
+  type RankingLeaderboardResponse,
   type RankingPeriod,
+  type RankingPrimaryBoard,
+  type RankingSpecialtyBoard,
   type RankingStatus,
 } from '../../types/ranking';
 import dayjs, { formatTimeZoneOffset } from '../../utils/time';
@@ -54,16 +64,18 @@ import { RankingAttribution } from './RankingMark';
 import { RankingPodium } from './RankingPodium';
 import { RankingJoinModal } from './RankingJoinModal';
 import { RankingManageDrawer } from './RankingManageDrawer';
-import { RankingSpecialties, RankingSpecialtyModal, isRankingSpecialty, type RankingSpecialty } from './RankingSpecialties';
+import { canWithdrawRanking, useRankingWithdraw } from './RankingWithdrawAction';
+import { RankingMyStanding, RankingSeatDrawer } from './RankingSeatDrawer';
+import { RankingSpecialties, RankingSpecialtyModal, type RankingSpecialtyRead } from './RankingSpecialties';
 import styles from './RankingPage.module.css';
 
-/**
- * Two headline boards lead: the overall score, and usage as the plainest measure of scale. Cache,
- * success and first-token latency are the quality parts of the overall score, so they stand under
- * its podium as specialty boards (`RankingSpecialties`) whose full standings open in a modal,
- * rather than standing beside it as tabs of their own.
- */
-const PRIMARY_BOARDS = ['overall', 'usage'] as const satisfies readonly RankingBoard[];
+/** The headline board a URL without one opens, and the one a retired board's link lands on. */
+const DEFAULT_BOARD: RankingPrimaryBoard = 'usage';
+
+/** Each board's standings and whether its read failed; a stable reference keeps the result memoized. */
+function selectBoardReads(results: UseQueryResult<RankingLeaderboardResponse>[]): RankingSpecialtyRead[] {
+  return results.map((result) => ({ data: result.data, isError: result.isError }));
+}
 
 const PERIOD_LABEL_KEYS: Record<RankingPeriod, MessageKey> = {
   today: 'ranking.periods.today',
@@ -76,6 +88,9 @@ const PERIOD_LABEL_KEYS: Record<RankingPeriod, MessageKey> = {
 
 /** Past this many standings the board can be searched; a short board is read by eye. */
 const SEARCH_THRESHOLD = 12;
+
+const STATUS_STALE_TIME = rankingUTCDayStaleTime(15_000);
+const LEADERBOARD_STALE_TIME = rankingUTCDayStaleTime(30_000);
 
 type JoinMode = 'join' | 'rejoin' | 'sync';
 
@@ -92,58 +107,108 @@ export const RankingPage: React.FC = () => {
 
   const boardParam = searchParams.get('board');
   const periodParam = searchParams.get('period');
-  // `board` names a headline board, or a specialty board open over the overall board.
-  const requestedBoard: RankingBoard = isRankingBoard(boardParam) ? boardParam : 'overall';
-  const board: RankingBoard = requestedBoard === 'usage' ? 'usage' : 'overall';
-  const openSpecialty = isRankingSpecialty(requestedBoard) ? requestedBoard : null;
+  const specialtyParam = searchParams.get('specialty');
+  // `board` names a headline board and `specialty` a specialty board open over it; anything else,
+  // the retired overall board included, opens the default headline board.
+  const board: RankingPrimaryBoard = boardParam === 'cost' ? 'cost' : DEFAULT_BOARD;
+  const openSpecialty = isRankingSpecialtyBoard(specialtyParam) ? specialtyParam : null;
   const period: RankingPeriod = isRankingPeriod(periodParam) ? periodParam : 'today';
 
   const [searchText, setSearchText] = React.useState('');
   const [joinModalMode, setJoinModalMode] = React.useState<JoinMode | null>(null);
   const [isManageOpen, setIsManageOpen] = React.useState(false);
+  const [openSeat, setOpenSeat] = React.useState<RankingLeaderboardEntry | null>(null);
 
-  const setParam = React.useCallback((key: 'board' | 'period', value: string, fallback: string) => {
+  const setParam = React.useCallback((key: 'board' | 'period' | 'specialty', value: string | null, fallback: string | null) => {
     setSearchParams((prev) => {
       const updated = new URLSearchParams(prev);
-      if (value === fallback) updated.delete(key);
+      if (value === fallback || value === null) updated.delete(key);
       else updated.set(key, value);
       return updated;
     }, { replace: true });
   }, [setSearchParams]);
 
-  const openSpecialtyBoard = React.useCallback((next: RankingSpecialty) => setParam('board', next, 'overall'), [setParam]);
+  const openSpecialtyBoard = React.useCallback((next: RankingSpecialtyBoard) => setParam('specialty', next, null), [setParam]);
+
+  // The reader's place leads to their row in the standings: the row is brought to the middle of the
+  // view and flashes once so the eye lands on it.
+  const boardBodyRef = React.useRef<HTMLDivElement>(null);
+  const [locateRequest, setLocateRequest] = React.useState(0);
+  const locateMyRow = React.useCallback(() => setLocateRequest((count) => count + 1), []);
+  React.useEffect(() => {
+    if (locateRequest === 0) return undefined;
+    const row = boardBodyRef.current?.querySelector<HTMLElement>('[role="row"][data-self]');
+    if (!row) return undefined;
+    const isReduced = document.documentElement.dataset.reducedMotion === 'true';
+    row.scrollIntoView({ block: 'center', behavior: isReduced ? 'auto' : 'smooth' });
+    row.dataset.flash = 'true';
+    const timer = window.setTimeout(() => delete row.dataset.flash, 1600);
+    return () => {
+      window.clearTimeout(timer);
+      delete row.dataset.flash;
+    };
+  }, [locateRequest]);
+
+  // A seat's drawer leads on to any board it names: a headline board takes the page, a specialty
+  // board opens over it.
+  const openBoardFromSeat = React.useCallback((next: RankingBoard) => {
+    setOpenSeat(null);
+    if (isRankingSpecialtyBoard(next)) openSpecialtyBoard(next);
+    else setParam('board', next, DEFAULT_BOARD);
+  }, [openSpecialtyBoard, setParam]);
 
   const statusQuery = useQuery({
     queryKey: QUERY_KEYS.rankingStatus,
     queryFn: () => api.getRankingStatus(),
-    staleTime: 15_000,
+    staleTime: STATUS_STALE_TIME,
   });
 
   const leaderboardQuery = useQuery({
     queryKey: QUERY_KEYS.rankingLeaderboard(board, period),
     queryFn: () => api.getRankingLeaderboard(board, period, false),
-    staleTime: 30_000,
+    staleTime: LEADERBOARD_STALE_TIME,
     // Only the same board may stand in while another period loads: a usage board's
-    // token counts must never be drawn as overall points.
+    // token counts must never be drawn as spend.
     placeholderData: (prev) => (prev?.board === board ? prev : undefined),
   });
 
-  // A refresh writes back to the board it asked for, and never over a status a seat action
+  // Every board of the period is read together: the specialty cards show their leaders, and each
+  // headline standing reads the seat's figures on the other boards beside its own.
+  const boardReads = useQueries({
+    queries: RANKING_BOARDS.map((item) => ({
+      queryKey: QUERY_KEYS.rankingLeaderboard(item, period),
+      queryFn: () => api.getRankingLeaderboard(item, period, false),
+      staleTime: LEADERBOARD_STALE_TIME,
+    })),
+    combine: selectBoardReads,
+  });
+
+  // A refresh writes back to the boards it asked for, and never over a status a seat action
   // published while it was on its way.
   const refreshAllMutation = useMutation({
-    mutationFn: async (target: { board: RankingBoard; period: RankingPeriod; startedAt: number }) => {
-      const [nextStatus, nextBoard] = await Promise.all([
+    // Each read lands on its own: one board failing never throws away the others' fresh standings.
+    mutationFn: async (target: { period: RankingPeriod; startedAt: number }) => {
+      const [nextStatus, ...nextBoards] = await Promise.allSettled([
         api.getRankingStatus(),
-        api.getRankingLeaderboard(target.board, target.period, true),
+        ...RANKING_BOARDS.map((item) => api.getRankingLeaderboard(item, target.period, true)),
       ]);
-      return { nextStatus, nextBoard };
+      return { nextStatus, nextBoards };
     },
-    onSuccess: ({ nextStatus, nextBoard }, target) => {
+    onSuccess: ({ nextStatus, nextBoards }, target) => {
       const statusUpdatedAt = queryClient.getQueryState(QUERY_KEYS.rankingStatus)?.dataUpdatedAt ?? 0;
-      if (statusUpdatedAt <= target.startedAt) queryClient.setQueryData(QUERY_KEYS.rankingStatus, nextStatus);
-      queryClient.setQueryData(QUERY_KEYS.rankingLeaderboard(target.board, target.period), nextBoard);
+      if (nextStatus.status === 'fulfilled' && statusUpdatedAt <= target.startedAt) {
+        queryClient.setQueryData(QUERY_KEYS.rankingStatus, nextStatus.value);
+      }
+      for (const next of nextBoards) {
+        if (next.status !== 'fulfilled') continue;
+        // A withdrawal or sync that landed meanwhile already refetched this board; keep its newer standings.
+        const key = QUERY_KEYS.rankingLeaderboard(next.value.board, target.period);
+        const boardUpdatedAt = queryClient.getQueryState(key)?.dataUpdatedAt ?? 0;
+        if (boardUpdatedAt <= target.startedAt) queryClient.setQueryData(key, next.value);
+      }
+      const failure = [nextStatus, ...nextBoards].find((result) => result.status === 'rejected');
+      if (failure?.status === 'rejected') toast.error(describeError(failure.reason));
     },
-    onError: (err) => toast.error(describeError(err)),
   });
 
   const handleStatusUpdated = React.useCallback((next: RankingStatus) => {
@@ -151,6 +216,7 @@ export const RankingPage: React.FC = () => {
     void queryClient.cancelQueries({ queryKey: QUERY_KEYS.rankingStatus, exact: true });
     queryClient.setQueryData(QUERY_KEYS.rankingStatus, next);
   }, [queryClient]);
+  const withdraw = useRankingWithdraw(handleStatusUpdated);
 
   const status = statusQuery.data;
   const leaderboard = leaderboardQuery.data;
@@ -161,12 +227,30 @@ export const RankingPage: React.FC = () => {
   const filteredEntries = React.useMemo(() => filterRankingEntries(allEntries, searchText), [allEntries, searchText]);
   const isSelfListed = Boolean(myClientId && allEntries.some((entry) => entry.client_id === myClientId));
   const isSearching = searchText.trim() !== '';
+  // Readings come from the period the drawn standings cover, so a board standing in for the period
+  // being loaded never borrows the new period's figures.
+  const shownPeriod = leaderboard?.period ?? period;
+  const readings = React.useMemo(
+    () => indexRankingReadings(boardReads.map((read) => read.data), shownPeriod),
+    [boardReads, shownPeriod],
+  );
+  // A board whose read failed with nothing to show tells the drawer so, rather than loading forever.
+  const failedBoards = React.useMemo(
+    () => new Set(RANKING_BOARDS.filter((item, index) => boardReads[index]?.isError && !readings[item])),
+    [boardReads, readings],
+  );
+  const specialtyReads = React.useMemo(() => {
+    const reads = {} as Record<RankingSpecialtyBoard, RankingSpecialtyRead>;
+    for (const item of RANKING_SPECIALTY_BOARDS) reads[item] = boardReads[RANKING_BOARDS.indexOf(item)];
+    return reads;
+  }, [boardReads]);
 
   // Periods cut on UTC boundaries, which rarely fall at a reader's own midnight; the board says when
   // the next cut lands, and takes the new period's standings once it has (the server never serves a
   // copy fetched before the cut).
   const nowMS = useVisibleNow();
   const zone = useTimeZone();
+  const utcDay = formatRankingUTCDay(nowMS);
   const rollover = describeRankingRollover(period, nowMS);
   const rolloverAtMS = rollover?.atMS;
   const passedRolloverRef = React.useRef({ period, atMS: rolloverAtMS });
@@ -177,6 +261,22 @@ export const RankingPage: React.FC = () => {
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.rankingLeaderboardPrefix });
     }
   }, [period, queryClient, rolloverAtMS]);
+
+  // Local Today/Yesterday totals and day-relative previews roll on every 00:00 UTC cut, even while
+  // the reader is viewing a longer leaderboard period such as week, month, year or all-time.
+  const passedUTCDayRef = React.useRef(utcDay);
+  React.useEffect(() => {
+    const previousDay = passedUTCDayRef.current;
+    passedUTCDayRef.current = utcDay;
+    if (previousDay && utcDay && utcDay > previousDay) {
+      // Cancel in-flight reads before invalidating so a pending initial pre-midnight fetch
+      // (`data === undefined`) is discarded rather than deduplicated onto the new UTC day.
+      void queryClient.cancelQueries({ queryKey: QUERY_KEYS.rankingStatus, exact: true });
+      void queryClient.cancelQueries({ queryKey: QUERY_KEYS.rankingPreviewPrefix });
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.rankingStatus, exact: true });
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.rankingPreviewPrefix });
+    }
+  }, [queryClient, utcDay]);
 
   const statusNotice = React.useMemo(() => {
     if (!status) return null;
@@ -332,7 +432,7 @@ export const RankingPage: React.FC = () => {
   // On a phone the tabs keep the head's rule to themselves and the period joins the board's own line.
   const periodControl = (
     <ResponsiveSegmented
-      size="small"
+      size="sm"
       value={period}
       maxInline={6}
       onChange={(val) => setParam('period', String(val), 'today')}
@@ -343,15 +443,15 @@ export const RankingPage: React.FC = () => {
 
   const boardTabs = (
     <div className={styles['board-title']}>
-      <TabsRoot className={styles['board-tabs-root']} value={board} onValueChange={(next) => setParam('board', String(next), 'overall')}>
-        <TabsList className={clsx(styles['board-tabs'], 'scroll-fade-x')} aria-label={t('ranking.title')} data-testid="ranking-board-tabs">
-          {PRIMARY_BOARDS.map((item) => (
+      <Tabs className={styles['board-tabs-root']} value={board} onValueChange={(next) => setParam('board', String(next), DEFAULT_BOARD)}>
+        <TabsList className={cn(styles['board-tabs'], 'scroll-fade-x')} aria-label={t('ranking.title')} data-testid="ranking-board-tabs">
+          {RANKING_PRIMARY_BOARDS.map((item) => (
             <TabsTrigger key={item} value={item} className={styles['board-tab']}>
               {t(BOARD_LABEL_KEYS[item])}
             </TabsTrigger>
           ))}
         </TabsList>
-      </TabsRoot>
+      </Tabs>
       <Tooltip card={{ heading: t(BOARD_LABEL_KEYS[board]), notes: [t(BOARD_FORMULA_KEYS[board])] }}>
         <button type="button" className={styles['formula']} aria-label={t('ranking.table.formula_label')}>
           <InfoCircleOutlined />
@@ -360,9 +460,23 @@ export const RankingPage: React.FC = () => {
     </div>
   );
 
-  // A held seat is the reader's own place on the board, so its way in carries their face and name
-  // (the face alone on a phone); an exception on the seat marks the avatar's corner.
-  const manageAction = status && !isReadOnly ? (hasSeat ? (
+  // A held seat opens the reader's own standing across the boards, so its way in carries their face
+  // and name (the face alone on a phone); an exception on the seat marks the avatar's corner. The
+  // seat's settings sit on their own tool beside it.
+  const mySeatEntry = React.useMemo<RankingLeaderboardEntry | null>(() => {
+    if (myEntry) return myEntry;
+    if (!hasSeat || !status?.client_id) return null;
+    return {
+      rank: 0,
+      client_id: status.client_id,
+      display_name: status.display_name ?? '',
+      avatar_id: status.avatar_id ?? '',
+      avatar_url: status.avatar_url,
+      reporting_clients: [],
+      metric: '',
+    };
+  }, [hasSeat, myEntry, status]);
+  const seatAction = status && mySeatEntry ? (
     <Button
       className={isPhone ? undefined : styles['seat-button']}
       size={isPhone ? 'icon' : 'default'}
@@ -371,32 +485,40 @@ export const RankingPage: React.FC = () => {
           <RankingAvatar avatarUrl={status.avatar_url} avatarId={status.avatar_id} name={status.display_name ?? ''} size={20} />
         </span>
       )}
-      onClick={() => setIsManageOpen(true)}
+      onClick={() => setOpenSeat(mySeatEntry)}
       aria-label={t('ranking.action.seat_label', { name: status.display_name ?? '' })}
       aria-haspopup="dialog"
-      data-testid="ranking-manage-btn"
+      data-testid="ranking-seat-btn"
     >
       {!isPhone && <span className={styles['seat-button-name']}>{status.display_name}</span>}
     </Button>
-  ) : (
+  ) : null;
+  const settingsAction = status && !isReadOnly ? (
     <ToolButton
       icon={<SettingOutlined />}
       label={t('ranking.action.manage')}
       onClick={() => setIsManageOpen(true)}
+      aria-haspopup="dialog"
       data-testid="ranking-manage-btn"
     />
-  )) : null;
+  ) : null;
 
   return (
-    <div className={clsx('terminal-page', styles['ranking-page'])} data-testid="ranking-page">
+    <div className={cn('terminal-page', styles['ranking-page'])} data-testid="ranking-page">
       <PageHeader
         title={t('ranking.title')}
         subtitle={seatLine}
         // A phone's top bar already refreshes the page, and the service's site is a desktop errand:
-        // the head keeps the one action about the reader's own seat, on the status line's row.
-        mobileActions={primaryAction ?? manageAction ?? (statusQuery.isPending ? (
+        // the head keeps the reader's own seat and its settings, on the status line's row.
+        mobileActions={statusQuery.isPending ? (
           <Placeholder width={32} height={32} className="is-control" />
-        ) : null)}
+        ) : (primaryAction ?? seatAction ?? settingsAction) ? (
+          <>
+            {seatAction}
+            {settingsAction}
+            {primaryAction}
+          </>
+        ) : null}
         actions={(
           <>
             {status?.service_url && (
@@ -409,10 +531,14 @@ export const RankingPage: React.FC = () => {
               />
             )}
             <RefreshButton
-              onRefresh={() => refreshAllMutation.mutate({ board, period, startedAt: Date.now() })}
+              onRefresh={() => {
+                // One refresh at a time: a later one could otherwise land first and lose to the earlier one's guard.
+                if (!refreshAllMutation.isPending) refreshAllMutation.mutate({ period, startedAt: Date.now() });
+              }}
               isRefreshing={refreshAllMutation.isPending || leaderboardQuery.isFetching}
             />
-            {manageAction}
+            {settingsAction}
+            {seatAction}
             {primaryAction}
           </>
         )}
@@ -446,10 +572,10 @@ export const RankingPage: React.FC = () => {
           />
         ) : !leaderboard ? (
           <LoadingRegion>
-            <RankingBoardPlaceholder board={board === 'overall' ? 'overall' : 'single'} barEnd={isPhone ? periodControl : undefined} />
+            <RankingBoardPlaceholder barEnd={isPhone ? periodControl : undefined} />
           </LoadingRegion>
         ) : (
-          <div className={styles['board-body']} data-fetching={leaderboardQuery.isFetching ? 'true' : undefined}>
+          <div ref={boardBodyRef} className={styles['board-body']} data-fetching={leaderboardQuery.isFetching ? 'true' : undefined}>
             {leaderboardQuery.isError && (
               <LoadFailure
                 tone="warning"
@@ -458,43 +584,74 @@ export const RankingPage: React.FC = () => {
                 onRetry={() => void leaderboardQuery.refetch()}
               />
             )}
-            {!isSearching && <RankingPodium board={board} entries={allEntries} myClientId={myClientId} />}
-            {!isSearching && board === 'overall' && (
-              <RankingSpecialties period={period} myClientId={myClientId} onOpen={openSpecialtyBoard} />
-            )}
-            <div className={styles['board-bar']}>
-              {boardMeta}
-              {isPhone && periodControl}
-              {(allEntries.length > SEARCH_THRESHOLD || isSearching) && (
-                <SearchInput
-                  value={searchText}
-                  onChange={setSearchText}
-                  label={t('ranking.table.search_placeholder')}
-                  className={styles['board-search']}
-                  data-testid="ranking-search-input"
-                />
+            {/* The specialty boards stand beside the standings on a wide board and between the
+                podium and the list on a narrow one, so they never push the list below its fold. */}
+            <div className={styles['board-main']}>
+              {!isSearching && (
+                <RankingPodium board={board} entries={allEntries} myClientId={myClientId} onOpenSeat={setOpenSeat} />
               )}
+              {!isSearching && myEntry && (
+                <RankingMyStanding board={board} entries={allEntries} entry={myEntry} onLocate={locateMyRow} />
+              )}
+              <div className={styles['board-bar']}>
+                {boardMeta}
+                {isPhone && periodControl}
+                {(allEntries.length > SEARCH_THRESHOLD || isSearching) && (
+                  <SearchInput
+                    value={searchText}
+                    onChange={setSearchText}
+                    label={t('ranking.table.search_placeholder')}
+                    className={styles['board-search']}
+                    data-testid="ranking-search-input"
+                  />
+                )}
+              </div>
+              <RankingBoardList
+                board={board}
+                onOpenSeat={setOpenSeat}
+                entries={filteredEntries}
+                isSelfListed={isSelfListed}
+                leaderMetric={allEntries[0]?.metric}
+                myClientId={myClientId}
+                myEntry={myEntry}
+                emptyText={isSearching ? t('ranking.table.filter_empty_title') : t('ranking.table.empty_title')}
+              />
             </div>
-            <RankingBoardList
-              board={board}
-              entries={filteredEntries}
-              isSelfListed={isSelfListed}
-              leaderMetric={allEntries[0]?.metric}
-              myClientId={myClientId}
-              myEntry={myEntry}
-              emptyText={isSearching ? t('ranking.table.filter_empty_title') : t('ranking.table.empty_title')}
-            />
+            {!isSearching && (
+              <aside className={styles['board-aside']}>
+                <RankingSpecialties boards={specialtyReads} myClientId={myClientId} onOpen={openSpecialtyBoard} />
+              </aside>
+            )}
             <RankingAttribution />
           </div>
         )}
       </Panel>
+
+      <RankingSeatDrawer
+        entry={openSeat}
+        board={board}
+        readings={readings}
+        failedBoards={failedBoards}
+        periodLabel={boardWindow
+          ? `${t(PERIOD_LABEL_KEYS[shownPeriod])} (${t(boardWindow.key, boardWindow.params)})`
+          : t(PERIOD_LABEL_KEYS[shownPeriod])}
+        myClientId={myClientId}
+        withdraw={status && !isReadOnly && canWithdrawRanking(status) ? withdraw : undefined}
+        onOpenBoard={openBoardFromSeat}
+        onClose={() => setOpenSeat(null)}
+        onWithdrawn={(clientId) => setOpenSeat((current) => (current?.client_id === clientId ? null : current))}
+      />
 
       <RankingSpecialtyModal
         board={openSpecialty}
         period={period}
         periodLabel={t(PERIOD_LABEL_KEYS[period])}
         myClientId={myClientId}
-        onClose={() => setParam('board', 'overall', 'overall')}
+        onOpenSeat={(entry) => {
+          setParam('specialty', null, null);
+          setOpenSeat(entry);
+        }}
+        onClose={() => setParam('specialty', null, null)}
       />
 
       {status && !isReadOnly && (
@@ -511,6 +668,7 @@ export const RankingPage: React.FC = () => {
             status={status}
             onClose={() => setIsManageOpen(false)}
             onStatusUpdated={handleStatusUpdated}
+            withdraw={withdraw}
             onOpenSyncModal={() => {
               setIsManageOpen(false);
               setJoinModalMode('sync');

@@ -27,7 +27,7 @@ import {
 } from './fake-cpa.mjs';
 import { createChecker, measureStable } from './acceptance/harness.mjs';
 import { runRequestListAcceptance } from './acceptance/request-list.mjs';
-import { runAddProviderAcceptance } from './acceptance/add-provider.mjs';
+import { runApiConnectionsAcceptance } from './acceptance/api-connections.mjs';
 import { runMcpAcceptance } from './acceptance/mcp.mjs';
 import { auditNativePluginHostResponse, isNativePluginHostResponse, settleNativeResponseAudits, runPluginHostedPageAcceptance } from './acceptance/plugin-host.mjs';
 import { createFakeRankingServer, runRankingAcceptance } from './acceptance/ranking.mjs';
@@ -324,9 +324,13 @@ try {
   }
   const responseBodies = [];
   const auditedAssetURLs = new Set();
+  let allowInjectedHeatmap503 = false;
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
     if (/status of 401 \(Unauthorized\)/i.test(message.text())) return;
+    if (allowInjectedHeatmap503
+      && /status of 503/i.test(message.text())
+      && /\/assets\/TokenHeatmap3D-[^/?#]+\.js(?:$|\?)/.test(message.location()?.url ?? '')) return;
     consoleErrors.push(message.text());
   });
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -349,11 +353,12 @@ try {
     if (isImmutableAsset && auditedAssetURLs.has(url)) return;
     try {
       responseBodies.push(await response.text());
-      if (isImmutableAsset) auditedAssetURLs.add(url);
+      if (isImmutableAsset && response.ok()) auditedAssetURLs.add(url);
     } catch { /* navigation may dispose a response */ }
   });
 
-  const initialDocument = await page.goto(`${appURL}/dashboard`, { waitUntil: 'domcontentloaded' });
+  const legacyConnectionTarget = '?provider=codex-0&source=acceptance%20login#details';
+  const initialDocument = await page.goto(`${appURL}/ai-providers${legacyConnectionTarget}`, { waitUntil: 'domcontentloaded' });
   const initialHeaders = initialDocument?.headers() ?? {};
   check('console document sends report-only CSP allowing external HTTP(S) images',
     (initialHeaders['content-security-policy-report-only'] ?? '').includes("img-src 'self' data: blob: http: https:")
@@ -383,8 +388,18 @@ try {
   await page.locator('button[type="submit"]').click();
   await page.locator('.app-shell:not(.shell-loading)').waitFor({ state: 'visible', timeout: 15000 });
   check('valid sign-in creates an administrator session', await page.locator('.app-shell:not(.shell-loading)').isVisible());
+  await checkEventually('sign-in from an old connection bookmark preserves the canonical target, query, and hash',
+    () => page.url() === `${appURL}/api-connections${legacyConnectionTarget}`);
+  await checkEventually('sign-in from an old bookmark opens the requested connection',
+    async () => {
+      const endpoint = page.getByRole('dialog').getByPlaceholder(/api\.deepseek\.com\/v1/);
+      return await endpoint.isVisible() && (await endpoint.inputValue()) === 'https://provider.example.test';
+    });
 
   await page.goto(`${appURL}/omc-settings`, { waitUntil: 'domcontentloaded' });
+  // The signed-in connection editor is allowed to read its own keys. Keep those
+  // responses out of the subsequent per-route audit.
+  responseBodies.length = 0;
   await page.getByRole('combobox', { name: 'Language', exact: true }).click();
   await page.getByPlaceholder('Search', { exact: true }).fill('tieng');
   const languageOptions = page.getByRole('listbox', { name: 'Language' }).getByRole('option');
@@ -411,8 +426,8 @@ try {
     ['/agent', '[data-testid="agent-page"]', withProviderSecrets],
     ['/playground', '[data-testid="playground-empty"]', withProviderSecrets],
     ['/model-square', '.model-square-page [data-model-identity]', withProviderSecrets],
-    // Provider and client key management show plaintext keys by contract.
-    ['/ai-providers', '.providers-page'],
+    // API Connections and client key management show plaintext keys by contract.
+    ['/api-connections', '.api-connections-page'],
     ['/oauth-management', '.oauth-management-page', withProviderSecrets],
     ['/api-keys', '[data-testid="keys-count"]'],
     ['/routing', '[data-testid="routing-page"] [data-member]', withProviderSecrets],
@@ -427,6 +442,7 @@ try {
     ['/omc-settings', '.omc-settings-page .terminal-title', withProviderSecrets],
     ['/system', '.system-page [data-testid="sys-card-versions"]', withProviderSecrets],
     // Retired paths still land on the page that replaced them.
+    ['/ai-providers', '.api-connections-page'],
     ['/oauth', '.oauth-management-page', withProviderSecrets],
     ['/quota', '.oauth-management-page', withProviderSecrets],
     ['/auth-files', '.oauth-management-page', withProviderSecrets],
@@ -450,9 +466,143 @@ try {
 
   await runRequestListAcceptance({ appURL, page, check });
   await runMcpAcceptance({ appURL, page, check });
+
+  // Controlled optional-chunk fault injection: a 503 on the lazy 3D heatmap chunk during focus
+  // prefetch must keep the 2D grid, keyboard focus, and dashboard document intact; an explicit 3D
+  // switch must surface panel-level fallback + Retry and recover in the same document once cleared.
+  {
+    const heatmap3DRoute = /\/assets\/TokenHeatmap3D-[^/?#]+\.js(?:$|\?)/;
+    let failHeatmap3D = true;
+    let heatmap3DRequests = 0;
+    let heatmap3D503Hits = 0;
+    let dashboardDocRequests = 0;
+    let mainFrameNavigations = 0;
+    const onDocumentRequest = (request) => {
+      if (request.resourceType() === 'document') dashboardDocRequests += 1;
+    };
+    const onMainFrameNavigated = (frame) => {
+      if (frame === page.mainFrame()) mainFrameNavigations += 1;
+    };
+    allowInjectedHeatmap503 = true;
+    await page.route(heatmap3DRoute, (route) => {
+      heatmap3DRequests += 1;
+      if (failHeatmap3D) {
+        heatmap3D503Hits += 1;
+        return route.fulfill({
+          status: 503,
+          contentType: 'text/plain; charset=utf-8',
+          headers: { 'cache-control': 'no-store' },
+          body: 'Service Unavailable',
+        });
+      }
+      return route.continue();
+    });
+    try {
+      await page.goto(`${appURL}/dashboard`, { waitUntil: 'domcontentloaded' });
+      await page.locator('.app-shell:not(.shell-loading)').waitFor({ state: 'visible', timeout: 15_000 });
+      const heatmapGrid = page.locator('.heatmap-panel .heatmap-grid');
+      await heatmapGrid.waitFor({ state: 'visible', timeout: 15_000 });
+      check('cold dashboard Grid render keeps the 3D heatmap module deferred', heatmap3DRequests === 0, `requests=${heatmap3DRequests}`);
+
+      const originBefore = await page.evaluate(() => performance.timeOrigin);
+      page.on('request', onDocumentRequest);
+      page.on('framenavigated', onMainFrameNavigated);
+
+      const radio3d = page.locator('.heatmap-view-toggle').getByRole('radio', { name: '3D', exact: true });
+      const checkedBeforeFocus = await radio3d.getAttribute('aria-checked');
+      const prefetch503 = page.waitForResponse(
+        (response) => /\/assets\/TokenHeatmap3D-[^/]+\.js/.test(response.url()) && response.status() === 503,
+        { timeout: 15_000 },
+      );
+      await radio3d.focus();
+      await prefetch503;
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+      const originAfterFocus = await page.evaluate(() => performance.timeOrigin);
+      const checkedAfterFocus = await radio3d.getAttribute('aria-checked');
+      const focusRetained = await radio3d.evaluate((element) => document.activeElement === element);
+      const alertCountAfterFocus = await page.locator('.heatmap-panel .heatmap-stale-alert').count();
+      check(
+        'failed 3D heatmap focus prefetch keeps the dashboard document, Grid view, and focus intact',
+        heatmap3D503Hits === 1
+          && dashboardDocRequests === 0
+          && mainFrameNavigations === 0
+          && originAfterFocus === originBefore
+          && checkedBeforeFocus === 'false'
+          && checkedAfterFocus === 'false'
+          && focusRetained
+          && await heatmapGrid.isVisible()
+          && alertCountAfterFocus === 0,
+        `hits=${heatmap3D503Hits} docs=${dashboardDocRequests} navs=${mainFrameNavigations} sameOrigin=${originAfterFocus === originBefore} before=${checkedBeforeFocus} after=${checkedAfterFocus} focused=${focusRetained} alerts=${alertCountAfterFocus}`,
+      );
+
+      const explicit503 = page.waitForResponse(
+        (response) => /\/assets\/TokenHeatmap3D-[^/]+\.js/.test(response.url()) && response.status() === 503,
+        { timeout: 15_000 },
+      );
+      await radio3d.click();
+      await explicit503;
+      const heatmapAlert = page.locator('.heatmap-panel .heatmap-stale-alert');
+      await heatmapAlert.waitFor({ state: 'visible', timeout: 15_000 });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+      const originAfterClick = await page.evaluate(() => performance.timeOrigin);
+      const stage3dCount = await page.locator('[data-testid="heatmap-3d-stage"]').count();
+      const retryButton = heatmapAlert.getByRole('button');
+      check(
+        'explicit 3D switch during a chunk fault shows panel fallback and Retry without reloading',
+        heatmap3D503Hits >= 2
+          && dashboardDocRequests === 0
+          && mainFrameNavigations === 0
+          && originAfterClick === originBefore
+          && await heatmapGrid.isVisible()
+          && stage3dCount === 0
+          && await retryButton.isVisible(),
+        `hits=${heatmap3D503Hits} docs=${dashboardDocRequests} navs=${mainFrameNavigations} sameOrigin=${originAfterClick === originBefore} stage3d=${stage3dCount}`,
+      );
+
+      allowInjectedHeatmap503 = false;
+      failHeatmap3D = false;
+      const recovered200 = page.waitForResponse(
+        (response) => /\/assets\/TokenHeatmap3D-[^/?#]+\.js\?retry=1(?:$|&)/.test(response.url()) && response.status() === 200,
+        { timeout: 15_000 },
+      );
+      await retryButton.click();
+      await recovered200;
+      const canvas3d = page.locator('[data-testid="heatmap-3d-stage"] canvas.heatmap-3d-canvas');
+      await canvas3d.waitFor({ state: 'visible', timeout: 15_000 });
+      const originAfterRetry = await page.evaluate(() => performance.timeOrigin);
+      check(
+        'retrying 3D heatmap after fault recovery mounts the canvas in the same document',
+        dashboardDocRequests === 0
+          && mainFrameNavigations === 0
+          && originAfterRetry === originBefore
+          && (await heatmapAlert.count()) === 0
+          && await canvas3d.isVisible(),
+        `docs=${dashboardDocRequests} navs=${mainFrameNavigations} sameOrigin=${originAfterRetry === originBefore}`,
+      );
+
+      const gridPrefWrite = page.waitForResponse(
+        (response) => response.request().method() === 'PUT' && response.url().includes('/preferences/omc_heatmap_view') && response.ok(),
+        { timeout: 15_000 },
+      );
+      await page.locator('.heatmap-view-toggle').getByRole('radio', { name: /^(网格|Grid)$/ }).click();
+      await gridPrefWrite;
+      await heatmapGrid.waitFor({ state: 'visible', timeout: 15_000 });
+      await checkEventually(
+        'switching back from recovered 3D heatmap unmounts the 3D stage',
+        () => page.locator('[data-testid="heatmap-3d-stage"]').count().then((count) => count === 0),
+      );
+    } finally {
+      allowInjectedHeatmap503 = false;
+      page.off('request', onDocumentRequest);
+      page.off('framenavigated', onMainFrameNavigated);
+      await page.unroute(heatmap3DRoute);
+    }
+  }
   if (!smokeOnly) {
     await runRankingAcceptance({ appURL, page, check, checkEventually, fakeRanking, fakeRankingURL });
-    await runAddProviderAcceptance({ appURL, page, check, checkEventually, fakeCpa });
+    await runApiConnectionsAcceptance({ appURL, page, checkEventually });
     await runPluginHostedPageAcceptance({ appURL, page, check });
   }
 

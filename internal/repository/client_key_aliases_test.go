@@ -413,7 +413,8 @@ func TestClientKeyUsageAttributesOnlyKeyCallers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	usageRows, err := repo.ClientKeyUsage(ctx, "default", base.Add(-time.Hour).UnixMilli(), base.Add(time.Hour).UnixMilli())
+	hour := time.Hour.Milliseconds()
+	usageRows, err := repo.ClientKeyUsageWithBuckets(ctx, "default", base.Add(-time.Hour).UnixMilli(), base.Add(time.Hour).UnixMilli(), hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,9 +432,16 @@ func TestClientKeyUsageAttributesOnlyKeyCallers(t *testing.T) {
 		t.Fatalf("last used = %d, want the newest matching request", row.LastUsedMS)
 	}
 
+	// The key's buckets are the same records on the grid, so they sum to its counts: both
+	// requests fall in the 09:00 hour, and the provider record is not the key's.
+	wantBucket := ClientKeyUsageBucket{StartMS: base.UnixMilli(), Requests: 2, Failed: 1}
+	if len(row.Buckets) != 1 || row.Buckets[0] != wantBucket {
+		t.Fatalf("buckets = %+v, want %+v for the caller key only", row.Buckets, wantBucket)
+	}
+
 	// Outside the window the key has no observed traffic, which is how the console
 	// distinguishes "not used here" from zero.
-	outside, err := repo.ClientKeyUsage(ctx, "default", base.Add(time.Hour).UnixMilli(), base.Add(2*time.Hour).UnixMilli())
+	outside, err := repo.ClientKeyUsageWithBuckets(ctx, "default", base.Add(time.Hour).UnixMilli(), base.Add(2*time.Hour).UnixMilli(), hour)
 	if err != nil {
 		t.Fatal(err)
 	}
