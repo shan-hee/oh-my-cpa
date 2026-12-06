@@ -56,7 +56,6 @@ func (h *Handler) SetPricing(manager PricingManager) {
 // The price book and the agent's pricing reads describe the same traffic windows.
 const (
 	pricingUsageWindow     = operations.PricingUsageWindow
-	pricingProfileWindow   = operations.PricingProfileWindow
 	pricingSuggestionLimit = 3
 )
 
@@ -207,6 +206,10 @@ type pricingModelDTO struct {
 	// Candidate is an OpenRouter model a custom or linked price could follow
 	// that the operator has not seen yet.
 	Candidate *pricingCandidateDTO `json:"candidate,omitempty"`
+	// PinUnverified marks a linked price that only name resemblance connects to its
+	// pin: no configured name of the model resolves in the catalog, so nothing
+	// confirms the link.
+	PinUnverified bool `json:"pin_unverified,omitempty"`
 }
 
 // History omits current-row bookkeeping, preserving its existing wire format.
@@ -309,7 +312,6 @@ type PricingModelDetailResponseDTO struct {
 	Automatic   *PricingAutomaticMatchDTO `json:"automatic"`
 	Candidate   *pricingCandidateDTO      `json:"candidate"`
 	Versions    []pricingPriceVersionDTO  `json:"versions"`
-	Profile     repository.TokenProfile   `json:"profile"`
 	Channel     string                    `json:"channel,omitempty"`
 	IsInherited *bool                     `json:"is_inherited,omitempty"`
 }
@@ -440,9 +442,25 @@ func (h *Handler) listPricing(writer http.ResponseWriter, request *http.Request)
 		slog.Warn("pricing candidates unavailable", "error", err)
 		partial, candidates = append(partial, "candidates"), nil
 	}
+	// Whether a pin rests on a name OpenRouter does not publish is advice beside
+	// the book too, and degrades the same way.
+	unverifiedPins := map[string]bool{}
+	if verifier, ok := h.pricing.(interface {
+		UnverifiedPins(context.Context, []pricing.ModelPrice) (map[string]bool, error)
+	}); ok {
+		if read, err := verifier.UnverifiedPins(ctx, rows); err != nil {
+			slog.Warn("pricing pin verification unavailable", "error", err)
+			partial = append(partial, "pins")
+		} else if read != nil {
+			unverifiedPins = read
+		}
+	}
 	models := make([]pricingModelDTO, 0, len(rows))
 	for _, row := range rows {
-		dto := pricingModelDTO{pricingModelPriceDTO: projectPricingModel(row), Usage: projectPricingUsage(modelUsage[row.Model])}
+		dto := pricingModelDTO{
+			pricingModelPriceDTO: projectPricingModel(row), Usage: projectPricingUsage(modelUsage[row.Model]),
+			PinUnverified: unverifiedPins[row.Model],
+		}
 		if candidate, ok := candidates[row.Model]; ok {
 			projected := projectPricingCandidate(candidate)
 			dto.Candidate = &projected
@@ -654,7 +672,7 @@ func (h *Handler) getPricingCatalog(writer http.ResponseWriter, request *http.Re
 // what a typical recent request looks like, and adoptable candidates.
 //
 // @Summary Get pricing details for a model
-// @Description Return current price, version history, token usage profile, and automatic match for a model.
+// @Description Return current price, version history, and automatic match for a model.
 // @Tags Pricing
 // @Produce json
 // @Security CookieAuth
@@ -749,7 +767,7 @@ func (h *Handler) getPricingModel(writer http.ResponseWriter, request *http.Requ
 	response := PricingModelDetailResponseDTO{
 		Model: model, Price: price, Suggestions: projectPricingUpstreamModels(suggestions), Automatic: automatic,
 		Candidate: candidate,
-		Versions:  []pricingPriceVersionDTO{}, Profile: repository.TokenProfile{},
+		Versions:  []pricingPriceVersionDTO{},
 	}
 	if channel != "" {
 		response.Channel = channel
@@ -769,9 +787,6 @@ func (h *Handler) getPricingModel(writer http.ResponseWriter, request *http.Requ
 				}
 			}
 			response.Versions = projected
-		}
-		if profile, err := h.repo.QueryModelTokenProfile(ctx, model, h.now().Add(-pricingProfileWindow).UnixMilli()); err == nil {
-			response.Profile = profile
 		}
 	}
 	writeJSON(writer, http.StatusOK, response)

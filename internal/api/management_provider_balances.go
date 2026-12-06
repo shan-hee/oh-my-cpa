@@ -41,6 +41,7 @@ var (
 	errInvalidBalanceKeyIndex      = errors.New("key_index must not be negative")
 	errBalanceKeyNotFound          = errors.New("provider key not found")
 	errProviderBalanceDisabled     = errors.New("provider is disabled")
+	errProviderBalanceKeyAmbiguous = errors.New("multiple legacy balance keys exist on members of this connection; save the connection's account key to resolve")
 
 	balanceCurrencyPattern = regexp.MustCompile(`^[A-Z]{2,10}$`)
 	balanceDecimalPattern  = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
@@ -105,10 +106,17 @@ type ProviderBalanceItemDTO struct {
 	Keys             []ProviderKeyBalanceDTO `json:"keys"`
 }
 
+// DeepSeekHolidayYearDTO lists the Chinese statutory days off for a published year.
+type DeepSeekHolidayYearDTO struct {
+	Year    int      `json:"year"`
+	OffDays []string `json:"off_days"`
+}
+
 // ProviderBalancesResponseDTO returns observed balance and limit records for recognized official providers.
 type ProviderBalancesResponseDTO struct {
-	Providers    []ProviderBalanceItemDTO `json:"providers"`
-	PersistError string                   `json:"persist_error,omitempty"`
+	Providers        []ProviderBalanceItemDTO `json:"providers"`
+	PersistError     string                   `json:"persist_error,omitempty"`
+	DeepSeekHolidays []DeepSeekHolidayYearDTO `json:"deepseek_holidays,omitempty"`
 }
 
 // RefreshProviderBalanceKeyInputDTO specifies one unsaved draft key for ad-hoc balance verification.
@@ -162,6 +170,7 @@ type balanceRouteSpec struct {
 
 type balanceKeySpec struct {
 	index       int
+	disabled    bool
 	apiKey      string
 	proxyURL    string
 	route       balanceRouteSpec
@@ -179,13 +188,15 @@ type balanceProviderTarget struct {
 }
 
 // @Summary List cached official provider balances
-// @Description Return the latest cached balance and usage-limit observations for enabled official DeepSeek and OpenCode Go providers and enabled OpenRouter providers with a stored management key (or a single named provider including disabled ones), without making outbound requests to those providers.
+// @Description Return the latest cached balance and usage-limit observations for enabled official DeepSeek and OpenCode Go providers and enabled OpenRouter providers with a stored management key (or a single named provider including disabled ones), without making outbound requests to those providers. Includes available Chinese holiday calendars for DeepSeek pricing windows.
 // @Tags Providers
 // @Produce json
 // @Security CookieAuth
 // @Param provider_id query string false "Optional provider ID to read cached balance for a single provider, including disabled connections"
+// @Param connection query boolean false "Return balance observations by CPA configuration group"
 // @Success 200 {object} ProviderBalancesResponseDTO
 // @Failure 401 {object} ErrorResponseDTO
+// @Failure 409 {object} ErrorResponseDTO
 // @Failure 502 {object} ErrorResponseDTO
 // @Failure 503 {object} ErrorResponseDTO
 // @Router /v1/management/providers/balances [get]
@@ -201,12 +212,28 @@ func (h *Handler) listProviderBalances(writer http.ResponseWriter, request *http
 		return
 	}
 
-	targets, _ := h.balanceTargetsFromProviders(request.Context(), items)
+	var (
+		targets      []balanceProviderTarget
+		ambiguousIDs map[string]bool
+	)
+	if isConnectionRequest(request) {
+		targets, ambiguousIDs, _ = h.balanceTargetsFromGroupedProviders(request.Context(), items)
+	} else {
+		targets, _ = h.balanceTargetsFromProviders(request.Context(), items)
+	}
+	// The price marker is independent of whether a connection may be read, so its calendar comes
+	// from every recognized DeepSeek target before the list drops disabled balance rows.
+	holidays := h.deepSeekHolidays(targets)
 	providerID := strings.TrimSpace(request.URL.Query().Get("provider_id"))
+	if providerID != "" && ambiguousIDs[providerID] {
+		writeErrorCode(writer, http.StatusConflict, providerBalanceKeyAmbiguousCode, errProviderBalanceKeyAmbiguous.Error())
+		return
+	}
 	targets = filterListedBalanceTargets(targets, providerID)
 	if h.cfg.IsDemoMode {
 		writeJSON(writer, http.StatusOK, ProviderBalancesResponseDTO{
-			Providers: h.demoProviderBalances(targets),
+			Providers:        h.demoProviderBalances(targets),
+			DeepSeekHolidays: holidays,
 		})
 		return
 	}
@@ -216,7 +243,26 @@ func (h *Handler) listProviderBalances(writer http.ResponseWriter, request *http
 	for _, target := range targets {
 		providers = append(providers, projectProviderBalanceFromCache(target, cache))
 	}
-	writeJSON(writer, http.StatusOK, ProviderBalancesResponseDTO{Providers: providers})
+	writeJSON(writer, http.StatusOK, ProviderBalancesResponseDTO{Providers: providers, DeepSeekHolidays: holidays})
+}
+
+func (h *Handler) deepSeekHolidays(targets []balanceProviderTarget) []DeepSeekHolidayYearDTO {
+	if !slices.ContainsFunc(targets, func(target balanceProviderTarget) bool {
+		return target.spec.ID == providerid.IDDeepSeek
+	}) {
+		return nil
+	}
+	var calendars []DeepSeekHolidayYearDTO
+	for _, data := range h.chineseHolidays.Available(h.now()) {
+		calendars = append(calendars, DeepSeekHolidayYearDTO{Year: data.Number, OffDays: data.OffDays})
+	}
+	return calendars
+}
+
+func (h *Handler) RefreshChineseHolidays(ctx context.Context) {
+	if err := h.chineseHolidays.Refresh(ctx, h.outboundTransport, h.now()); err != nil && ctx.Err() == nil {
+		h.logger.Warn("refresh Chinese holiday calendar", "error", err)
+	}
 }
 
 // @Summary Refresh official provider balances
@@ -226,6 +272,7 @@ func (h *Handler) listProviderBalances(writer http.ResponseWriter, request *http
 // @Produce json
 // @Security CookieAuth
 // @Param body body RefreshProviderBalancesRequestDTO false "Optional stored provider ID(s) or unsaved draft credentials"
+// @Param connection query boolean false "Refresh stored balance observations by CPA configuration group"
 // @Success 200 {object} ProviderBalancesResponseDTO
 // @Failure 400 {object} ErrorResponseDTO
 // @Failure 401 {object} ErrorResponseDTO
@@ -263,8 +310,16 @@ func (h *Handler) refreshProviderBalances(writer http.ResponseWriter, request *h
 		return
 	}
 
-	allTargets, _ := h.balanceTargetsFromProviders(request.Context(), items)
-	selectedTargets, err := filterBalanceTargets(allTargets, req)
+	var (
+		allTargets   []balanceProviderTarget
+		ambiguousIDs map[string]bool
+	)
+	if isConnectionRequest(request) {
+		allTargets, ambiguousIDs, _ = h.balanceTargetsFromGroupedProviders(request.Context(), items)
+	} else {
+		allTargets, _ = h.balanceTargetsFromProviders(request.Context(), items)
+	}
+	selectedTargets, err := filterBalanceTargets(allTargets, ambiguousIDs, req)
 	if err != nil {
 		if errors.Is(err, errKeyIndexRequiresProvider) {
 			writeErrorCode(writer, http.StatusBadRequest, "provider_id_required", err.Error())
@@ -278,30 +333,15 @@ func (h *Handler) refreshProviderBalances(writer http.ResponseWriter, request *h
 			writeErrorCode(writer, http.StatusNotFound, "provider_key_not_found", err.Error())
 			return
 		}
+		if errors.Is(err, errProviderBalanceKeyAmbiguous) {
+			writeErrorCode(writer, http.StatusConflict, providerBalanceKeyAmbiguousCode, err.Error())
+			return
+		}
 		if errors.Is(err, errProviderBalanceDisabled) {
 			writeErrorCode(writer, http.StatusConflict, "provider_disabled", err.Error())
 			return
 		}
 		writeErrorCode(writer, http.StatusNotFound, "provider_not_found", err.Error())
-		return
-	}
-
-	// Count actual non-empty keys we will query externally.
-	totalQueries := 0
-	for _, target := range selectedTargets {
-		for _, key := range target.keys {
-			if key.apiKey != "" {
-				totalQueries++
-			}
-		}
-	}
-	if totalQueries == 0 {
-		cache, _ := h.loadProviderBalanceCache(request.Context())
-		out := make([]ProviderBalanceItemDTO, 0, len(selectedTargets))
-		for _, target := range selectedTargets {
-			out = append(out, projectProviderBalanceFromCache(target, cache))
-		}
-		writeJSON(writer, http.StatusOK, ProviderBalancesResponseDTO{Providers: out})
 		return
 	}
 
@@ -311,33 +351,56 @@ func (h *Handler) refreshProviderBalances(writer http.ResponseWriter, request *h
 	} else if len(req.ProviderIDs) == 1 {
 		auditTarget = strings.TrimSpace(req.ProviderIDs[0])
 	}
-	if err := h.recordAudit(request, "provider.balance_check", "provider", auditTarget, "attempt", map[string]any{
-		"provider_count": len(selectedTargets),
-		"key_count":      totalQueries,
-	}); err != nil {
+	response, err := h.refreshStoredProviderBalances(request.Context(), client, selectedTargets, auditTarget, func(action, targetType, targetID, result string, details map[string]any) error {
+		return h.recordAudit(request, action, targetType, targetID, result, details)
+	})
+	if err != nil {
 		writeAuditFailure(writer, "audit log failure; provider balance check aborted")
 		return
 	}
+	response.DeepSeekHolidays = h.deepSeekHolidays(allTargets)
+	writeJSON(writer, http.StatusOK, response)
+}
 
-	results, okCount, errCount := h.executeBalanceTargets(request.Context(), selectedTargets)
+func (h *Handler) refreshStoredProviderBalances(ctx context.Context, client *management.Client, targets []balanceProviderTarget, auditTarget string, audit providerAudit) (ProviderBalancesResponseDTO, error) {
+	keyCount := 0
+	for _, target := range targets {
+		keyCount += len(target.keys)
+	}
+	if keyCount == 0 {
+		cache, _ := h.loadProviderBalanceCache(ctx)
+		out := make([]ProviderBalanceItemDTO, 0, len(targets))
+		for _, target := range targets {
+			out = append(out, projectProviderBalanceFromCache(target, cache))
+		}
+		return ProviderBalancesResponseDTO{Providers: out}, nil
+	}
+
+	if err := audit("provider.balance_check", "provider", auditTarget, "attempt", map[string]any{
+		"provider_count": len(targets),
+		"key_count":      keyCount,
+	}); err != nil {
+		return ProviderBalancesResponseDTO{}, err
+	}
+
+	results, okCount, errCount := h.executeBalanceTargets(ctx, targets)
 	outcome := "success"
 	if errCount > 0 && okCount == 0 {
 		outcome = "failed"
 	} else if errCount > 0 {
 		outcome = "partial"
 	}
-	_ = h.recordAudit(request, "provider.balance_check", "provider", auditTarget, outcome, map[string]any{
-		"provider_count": len(selectedTargets),
+	_ = audit("provider.balance_check", "provider", auditTarget, outcome, map[string]any{
+		"provider_count": len(targets),
 		"ok_count":       okCount,
 		"error_count":    errCount,
 	})
 
-	persistErr := h.persistProviderBalanceResults(request.Context(), client, selectedTargets, results)
-	respDTO := ProviderBalancesResponseDTO{Providers: results}
-	if persistErr != nil {
-		respDTO.PersistError = persistErr.Error()
+	response := ProviderBalancesResponseDTO{Providers: results}
+	if err := h.persistProviderBalanceResults(ctx, client, targets, results); err != nil {
+		response.PersistError = err.Error()
 	}
-	writeJSON(writer, http.StatusOK, respDTO)
+	return response, nil
 }
 
 func (h *Handler) refreshDraftProviderBalances(writer http.ResponseWriter, request *http.Request, req RefreshProviderBalancesRequestDTO) {
@@ -570,6 +633,175 @@ func (h *Handler) balanceTargetsFromProviders(ctx context.Context, items []Provi
 	return targets, balanceKeysErr == nil
 }
 
+// balanceTargetsFromGroupedProviders classifies each runtime member by its own
+// effective endpoint BEFORE folding results under the CPA configuration group's
+// anchor ID, preserving group-relative key indices so a relay sibling inside a
+// mixed-endpoint native group is never misclassified or sent to an official
+// balance endpoint. For account-key providers (OpenRouter), the anchor's stored
+// key is authoritative, a single unambiguous legacy continuation key is reused,
+// and conflicting legacy keys are reported in ambiguousIDs rather than chosen
+// silently.
+func (h *Handler) balanceTargetsFromGroupedProviders(ctx context.Context, rawItems []ProviderItemDTO) ([]balanceProviderTarget, map[string]bool, bool) {
+	targets := make([]balanceProviderTarget, 0)
+	var (
+		balanceKeys       map[string]string
+		balanceKeysLoaded bool
+		balanceKeysErr    error
+		ambiguousIDs      map[string]bool
+	)
+	loadBalanceKeys := func() map[string]string {
+		if !balanceKeysLoaded {
+			balanceKeys, balanceKeysErr = h.loadProviderBalanceKeys(ctx)
+			balanceKeysLoaded = true
+		}
+		return balanceKeys
+	}
+
+	for start := 0; start < len(rawItems); {
+		end := start + 1
+		for end < len(rawItems) && rawItems[end].isGroupContinuation {
+			end++
+		}
+		members := rawItems[start:end]
+		start = end
+		anchor := members[0]
+
+		if len(members) == 1 {
+			single, ok := h.balanceTargetsFromProviders(ctx, members)
+			if !ok {
+				balanceKeysErr = errors.New("load balance keys failed")
+			}
+			targets = append(targets, single...)
+			continue
+		}
+
+		memberIDs := make([]string, len(members))
+		for i, m := range members {
+			memberIDs[i] = m.ID
+		}
+
+		type groupedSpecAcc struct {
+			spec     providerid.Spec
+			baseURL  string
+			disabled bool
+			keys     []balanceKeySpec
+		}
+		var (
+			specOrder []providerid.ID
+			bySpec    = make(map[providerid.ID]*groupedSpecAcc)
+			acctSpecs = make(map[providerid.ID]*groupedSpecAcc)
+		)
+		keyOffset := 0
+		for _, member := range members {
+			spec, ok := providerid.RecognizeEndpoint(member.BaseURL)
+			memberKeyCount := len(member.KeyEntries)
+			if memberKeyCount == 0 && strings.TrimSpace(member.APIKey) != "" {
+				memberKeyCount = 1
+			}
+			if ok && spec.SupportsBalance {
+				if spec.RequiresBalanceKey {
+					acc := acctSpecs[spec.ID]
+					if acc == nil {
+						acc = &groupedSpecAcc{
+							spec:     spec,
+							baseURL:  security.PublicURL(member.BaseURL),
+							disabled: true,
+						}
+						acctSpecs[spec.ID] = acc
+						specOrder = append(specOrder, spec.ID)
+					}
+					acc.disabled = acc.disabled && member.Disabled
+				} else {
+					acc := bySpec[spec.ID]
+					if acc == nil {
+						acc = &groupedSpecAcc{
+							spec:     spec,
+							baseURL:  security.PublicURL(member.BaseURL),
+							disabled: true,
+						}
+						bySpec[spec.ID] = acc
+						specOrder = append(specOrder, spec.ID)
+					}
+					acc.disabled = acc.disabled && member.Disabled
+					if len(member.KeyEntries) > 0 {
+						for ki, entry := range member.KeyEntries {
+							trimmedKey := strings.TrimSpace(entry.APIKey)
+							if trimmedKey == "" {
+								continue
+							}
+							keyProxy := strings.TrimSpace(entry.ProxyURL)
+							route := h.resolveBalanceKeyRoute(ctx, spec.ID, keyProxy)
+							acc.keys = append(acc.keys, balanceKeySpec{
+								index:       keyOffset + ki,
+								disabled:    member.Disabled,
+								apiKey:      trimmedKey,
+								proxyURL:    keyProxy,
+								route:       route,
+								fingerprint: h.providerBalanceKeyFingerprint(spec.ID, trimmedKey, route.cacheIdentity),
+								mask:        security.MaskSecret(trimmedKey),
+							})
+						}
+					} else if trimmedKey := strings.TrimSpace(member.APIKey); trimmedKey != "" {
+						route := h.resolveBalanceKeyRoute(ctx, spec.ID, "")
+						acc.keys = append(acc.keys, balanceKeySpec{
+							index:       keyOffset,
+							disabled:    member.Disabled,
+							apiKey:      trimmedKey,
+							route:       route,
+							fingerprint: h.providerBalanceKeyFingerprint(spec.ID, trimmedKey, route.cacheIdentity),
+							mask:        security.MaskSecret(trimmedKey),
+						})
+					}
+				}
+			}
+			keyOffset += memberKeyCount
+		}
+
+		for _, specID := range specOrder {
+			if acc := acctSpecs[specID]; acc != nil {
+				storedKeys := loadBalanceKeys()
+				balanceKey, ambiguous := resolveGroupedBalanceKey(memberIDs, storedKeys)
+				if ambiguous {
+					if ambiguousIDs == nil {
+						ambiguousIDs = make(map[string]bool)
+					}
+					ambiguousIDs[anchor.ID] = true
+					continue
+				}
+				if balanceKey == "" {
+					continue
+				}
+				route := h.resolveBalanceKeyRoute(ctx, acc.spec.ID, "")
+				targets = append(targets, balanceProviderTarget{
+					providerID: anchor.ID,
+					spec:       acc.spec,
+					name:       anchor.Name,
+					baseURL:    acc.baseURL,
+					disabled:   acc.disabled,
+					keys: []balanceKeySpec{{
+						apiKey:      balanceKey,
+						route:       route,
+						fingerprint: h.providerBalanceKeyFingerprint(acc.spec.ID, balanceKey, route.cacheIdentity),
+						mask:        security.MaskSecret(balanceKey),
+					}},
+				})
+				continue
+			}
+			if acc := bySpec[specID]; acc != nil {
+				targets = append(targets, balanceProviderTarget{
+					providerID: anchor.ID,
+					spec:       acc.spec,
+					name:       anchor.Name,
+					baseURL:    acc.baseURL,
+					disabled:   acc.disabled,
+					keys:       acc.keys,
+				})
+			}
+		}
+	}
+	return targets, ambiguousIDs, balanceKeysErr == nil
+}
+
 func filterListedBalanceTargets(targets []balanceProviderTarget, providerID string) []balanceProviderTarget {
 	out := make([]balanceProviderTarget, 0, len(targets))
 	for _, target := range targets {
@@ -579,14 +811,25 @@ func filterListedBalanceTargets(targets []balanceProviderTarget, providerID stri
 			}
 			continue
 		}
-		if !target.disabled {
-			out = append(out, target)
+		if target.disabled {
+			continue
 		}
+		enabledKeys := make([]balanceKeySpec, 0, len(target.keys))
+		for _, key := range target.keys {
+			if !key.disabled {
+				enabledKeys = append(enabledKeys, key)
+			}
+		}
+		if len(enabledKeys) == 0 {
+			continue
+		}
+		target.keys = enabledKeys
+		out = append(out, target)
 	}
 	return out
 }
 
-func filterBalanceTargets(all []balanceProviderTarget, req RefreshProviderBalancesRequestDTO) ([]balanceProviderTarget, error) {
+func filterBalanceTargets(all []balanceProviderTarget, ambiguousIDs map[string]bool, req RefreshProviderBalancesRequestDTO) ([]balanceProviderTarget, error) {
 	wanted := make(map[string]bool)
 	if id := strings.TrimSpace(req.ProviderID); id != "" {
 		wanted[id] = true
@@ -605,51 +848,120 @@ func filterBalanceTargets(all []balanceProviderTarget, req RefreshProviderBalanc
 		}
 		enabled := make([]balanceProviderTarget, 0, len(all))
 		for _, target := range all {
-			if !target.disabled {
-				enabled = append(enabled, target)
+			if target.disabled {
+				continue
 			}
+			enabledKeys := make([]balanceKeySpec, 0, len(target.keys))
+			for _, key := range target.keys {
+				if !key.disabled {
+					enabledKeys = append(enabledKeys, key)
+				}
+			}
+			if len(enabledKeys) == 0 {
+				continue
+			}
+			target.keys = enabledKeys
+			enabled = append(enabled, target)
 		}
 		return enabled, nil
 	}
 	if req.KeyIndex != nil && *req.KeyIndex < 0 {
 		return nil, errInvalidBalanceKeyIndex
 	}
-	disabledIDs := make([]string, 0)
-	filtered := make([]balanceProviderTarget, 0, len(wanted))
-	for _, target := range all {
-		if wanted[target.providerID] {
-			delete(wanted, target.providerID)
-			if target.disabled && !req.IncludeDisabled {
-				disabledIDs = append(disabledIDs, target.providerID)
-				continue
+	if len(ambiguousIDs) > 0 {
+		ambiguousMatched := make([]string, 0)
+		for id := range wanted {
+			if ambiguousIDs[id] {
+				ambiguousMatched = append(ambiguousMatched, id)
 			}
-			// An omitted key_index reads every key of the provider; a named one must exist.
-			if req.KeyIndex != nil {
-				var matchedKeys []balanceKeySpec
-				for _, k := range target.keys {
-					if k.index == *req.KeyIndex {
-						matchedKeys = append(matchedKeys, k)
-					}
-				}
-				if len(matchedKeys) == 0 {
-					return nil, fmt.Errorf("%w: %s key %d", errBalanceKeyNotFound, target.providerID, *req.KeyIndex)
-				}
-				target.keys = matchedKeys
-			}
-			filtered = append(filtered, target)
+		}
+		if len(ambiguousMatched) > 0 {
+			slices.Sort(ambiguousMatched)
+			return nil, fmt.Errorf("%w: %s", errProviderBalanceKeyAmbiguous, strings.Join(ambiguousMatched, ", "))
 		}
 	}
-	if len(wanted) > 0 {
-		missing := make([]string, 0, len(wanted))
-		for id := range wanted {
+	disabledOnlyIDs := make(map[string]bool)
+	enabledMatchedIDs := make(map[string]bool, len(wanted))
+	foundIDs := make(map[string]bool, len(wanted))
+	keyFoundForID := make(map[string]bool, len(wanted))
+	filtered := make([]balanceProviderTarget, 0, len(wanted))
+	for _, target := range all {
+		if !wanted[target.providerID] {
+			continue
+		}
+		foundIDs[target.providerID] = true
+		// An omitted key_index reads every eligible key of the provider; a named one must exist.
+		if req.KeyIndex != nil {
+			var matchedKeys []balanceKeySpec
+			var matchedDisabled bool
+			for _, k := range target.keys {
+				if k.index == *req.KeyIndex {
+					if (target.disabled || k.disabled) && !req.IncludeDisabled {
+						matchedDisabled = true
+						continue
+					}
+					matchedKeys = append(matchedKeys, k)
+				}
+			}
+			if matchedDisabled && len(matchedKeys) == 0 {
+				keyFoundForID[target.providerID] = true
+				disabledOnlyIDs[target.providerID] = true
+				continue
+			}
+			if len(matchedKeys) == 0 {
+				continue
+			}
+			keyFoundForID[target.providerID] = true
+			enabledMatchedIDs[target.providerID] = true
+			target.keys = matchedKeys
+		} else if !req.IncludeDisabled {
+			if target.disabled {
+				disabledOnlyIDs[target.providerID] = true
+				continue
+			}
+			enabledKeys := make([]balanceKeySpec, 0, len(target.keys))
+			for _, k := range target.keys {
+				if !k.disabled {
+					enabledKeys = append(enabledKeys, k)
+				}
+			}
+			if len(enabledKeys) == 0 {
+				disabledOnlyIDs[target.providerID] = true
+				continue
+			}
+			enabledMatchedIDs[target.providerID] = true
+			target.keys = enabledKeys
+		} else {
+			enabledMatchedIDs[target.providerID] = true
+		}
+		filtered = append(filtered, target)
+	}
+	missing := make([]string, 0)
+	for id := range wanted {
+		if !foundIDs[id] {
 			missing = append(missing, id)
 		}
+	}
+	if len(missing) > 0 {
 		slices.Sort(missing)
 		return nil, fmt.Errorf("balance-capable provider not found: %s", strings.Join(missing, ", "))
+	}
+	disabledIDs := make([]string, 0, len(disabledOnlyIDs))
+	for id := range disabledOnlyIDs {
+		if !enabledMatchedIDs[id] {
+			disabledIDs = append(disabledIDs, id)
+		}
 	}
 	if len(disabledIDs) > 0 {
 		slices.Sort(disabledIDs)
 		return nil, fmt.Errorf("%w: %s", errProviderBalanceDisabled, strings.Join(disabledIDs, ", "))
+	}
+	if req.KeyIndex != nil {
+		for id := range wanted {
+			if !keyFoundForID[id] {
+				return nil, fmt.Errorf("%w: %s key %d", errBalanceKeyNotFound, id, *req.KeyIndex)
+			}
+		}
 	}
 	return filtered, nil
 }
@@ -813,12 +1125,22 @@ func (h *Handler) persistProviderBalanceResults(
 
 	// Re-read the active provider inventory under the commit lock so concurrent additions
 	// survive and partial CPA outages skip pruning rather than dropping unseen keys.
+	// Union both flat and grouped balance fingerprints so a grouped OpenRouter account key
+	// anchored on a relay member is retained alongside flat-mode readings.
 	if client != nil {
 		currentItems, known := h.readProviderItemsWithStatus(ctx, client)
-		activeTargets, areKeysKnown := h.balanceTargetsFromProviders(ctx, currentItems)
-		if known && areKeysKnown {
+		flatTargets, areFlatKeysKnown := h.balanceTargetsFromProviders(ctx, currentItems)
+		groupedTargets, _, areGroupedKeysKnown := h.balanceTargetsFromGroupedProviders(ctx, currentItems)
+		if known && areFlatKeysKnown && areGroupedKeysKnown {
 			activeFingerprints := make(map[string]bool)
-			for _, target := range activeTargets {
+			for _, target := range flatTargets {
+				for _, key := range target.keys {
+					if key.fingerprint != "" {
+						activeFingerprints[key.fingerprint] = true
+					}
+				}
+			}
+			for _, target := range groupedTargets {
 				for _, key := range target.keys {
 					if key.fingerprint != "" {
 						activeFingerprints[key.fingerprint] = true

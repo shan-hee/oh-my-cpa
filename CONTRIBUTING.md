@@ -27,7 +27,7 @@ The default development console is `http://127.0.0.1:5173/`.
 ## Find the relevant context
 
 - [AGENTS.md](AGENTS.md): boundaries and a task-oriented guide map for all contributors.
-- [CONTEXT.md](CONTEXT.md): project vocabulary.
+- [Domain language](docs/dev/domain-language.md): project vocabulary.
 - [Architecture](docs/dev/architecture.md): ownership and trust boundaries.
 - [Design](docs/dev/design.md): UI composition and interaction principles.
 - [Testing](docs/dev/testing.md): test ownership, local checks and CI expectations.
@@ -62,7 +62,7 @@ Use concise conventional commit subjects (`fix:`, `feat:`, `refactor:`, `docs:`)
 A draft PR is useful for large work in progress. Automated review supplements the
 repository checks and maintainer review; it does not replace either.
 
-User-facing copy belongs in every registered [locale catalog](web/src/i18n/locales/) rather
-than hardcoded in components. Follow the [copy guide](web/src/i18n/STYLE.md).
+User-facing copy belongs in every registered [locale catalog](apps/web/src/shared/i18n/locales/) rather
+than hardcoded in components. Follow the [copy guide](apps/web/src/shared/i18n/STYLE.md).
 Technical prose and intent-focused code comments are English. Contributions are
 licensed under the project's [MIT license](LICENSE).

@@ -74,6 +74,12 @@ func (s AutoRefreshSettings) IsEnabled() bool {
 	return s.IntervalMinutes > 0 || s.IsRefreshOnResetEnabled
 }
 
+// IsIntervalDue reports whether an unread or aging observation is due on this tick.
+func (s AutoRefreshSettings) IsIntervalDue(nowMS, lastMS int64) bool {
+	intervalMS := int64(s.IntervalMinutes) * time.Minute.Milliseconds()
+	return intervalMS > 0 && (lastMS == 0 || nowMS-lastMS+AUTO_REFRESH_INTERVAL_SLACK.Milliseconds() >= intervalMS)
+}
+
 // Validate refuses an interval outside the supported bounds.
 func (s AutoRefreshSettings) Validate() error {
 	if s.IntervalMinutes == 0 {
@@ -141,17 +147,23 @@ const (
 	AutoRefreshTriggerNone            = ""
 	AutoRefreshTriggerReset           = "reset"
 	AutoRefreshTriggerInterval        = "interval"
+	AutoRefreshTriggerDirty           = "dirty"
 	AutoRefreshTriggerCooldownExpired = "cooldown_expired"
+
+	dirtyRefreshDefaultSpacing = 2 * time.Minute
+	dirtyRefreshNearSpacing    = time.Minute
+	dirtyRefreshTickSlack      = 10 * time.Second
 )
 
 // AutoRefreshCandidate is what the scheduler knows about one credential at a tick.
 type AutoRefreshCandidate struct {
-	Provider         string
-	IsDisabled       bool
-	IsSupported      bool
-	LastObservedAtMS int64 // zero when the credential has never been read
-	LastAttemptAtMS  int64 // zero when this process has not tried it
-	ResetAtMS        []int64
+	Provider             string
+	IsDisabled           bool
+	IsSupported          bool
+	LastObservedAtMS     int64 // zero when the credential has never been read
+	LastAttemptAtMS      int64 // zero when this process has not tried a quota read
+	LastClearAttemptAtMS int64 // zero when this process has not tried clearing a cooldown
+	ResetAtMS            []int64
 	// ActiveCooldownExpiredAtMS is the latest recovery time of stored cooldown evidence once
 	// every one of them has passed, or zero. CPA keeps the credential blocked until that
 	// evidence is cleared, whatever the clock says.
@@ -160,6 +172,12 @@ type AutoRefreshCandidate struct {
 	// or zero. Until then no read trigger fires, so a refused credential neither repeats the
 	// request every tick nor spends the attempt its reset-driven retry depends on.
 	ReadBackoffUntilMS int64
+	// DirtyAtMS is the timestamp of the latest headerless usage event for this credential.
+	// When AutoPauseEnabled is true and DirtyAtMS > LastObservedAtMS, Dirty-on-Traffic
+	// refreshes the credential within 1-2 minutes instead of waiting for the full interval.
+	AutoPauseEnabled bool
+	DirtyAtMS        int64
+	IsNearAutoPause  bool
 }
 
 // IsAutoRefreshProvider reports whether the scheduler may read a provider on its own.
@@ -205,15 +223,28 @@ func AutoRefreshTrigger(settings AutoRefreshSettings, candidate AutoRefreshCandi
 	}
 	// A clear that failed leaves the evidence in place, so it waits out the same backoff a
 	// failed reset read does instead of repeating every minute and filling the round.
-	isClearBackedOff := candidate.LastAttemptAtMS > 0 && nowMS-candidate.LastAttemptAtMS < AUTO_REFRESH_RESET_RETRY_BACKOFF.Milliseconds()
+	// Tracked separately from read attempts so a successful clear never backs off a dirty read.
+	isClearBackedOff := candidate.LastClearAttemptAtMS > 0 && nowMS-candidate.LastClearAttemptAtMS < AUTO_REFRESH_RESET_RETRY_BACKOFF.Milliseconds()
 	if candidate.ActiveCooldownExpiredAtMS > 0 && candidate.ActiveCooldownExpiredAtMS <= nowMS && !isClearBackedOff {
 		return AutoRefreshTriggerCooldownExpired
 	}
-	if isReadable && settings.IntervalMinutes > 0 {
+	if isReadable && settings.IsIntervalDue(nowMS, max(candidate.LastObservedAtMS, candidate.LastAttemptAtMS)) {
+		return AutoRefreshTriggerInterval
+	}
+	if isReadable && candidate.AutoPauseEnabled && candidate.DirtyAtMS > candidate.LastObservedAtMS {
+		if candidate.LastAttemptAtMS > candidate.LastObservedAtMS {
+			if nowMS-candidate.LastAttemptAtMS >= AUTO_REFRESH_RESET_RETRY_BACKOFF.Milliseconds() {
+				return AutoRefreshTriggerDirty
+			}
+			return AutoRefreshTriggerNone
+		}
+		spacing := dirtyRefreshDefaultSpacing
+		if candidate.IsNearAutoPause {
+			spacing = dirtyRefreshNearSpacing
+		}
 		lastMS := max(candidate.LastObservedAtMS, candidate.LastAttemptAtMS)
-		intervalMS := int64(settings.IntervalMinutes) * time.Minute.Milliseconds()
-		if lastMS == 0 || nowMS-lastMS+AUTO_REFRESH_INTERVAL_SLACK.Milliseconds() >= intervalMS {
-			return AutoRefreshTriggerInterval
+		if lastMS == 0 || nowMS-lastMS+dirtyRefreshTickSlack.Milliseconds() >= spacing.Milliseconds() {
+			return AutoRefreshTriggerDirty
 		}
 	}
 	return AutoRefreshTriggerNone

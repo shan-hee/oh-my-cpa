@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,8 +36,22 @@ func jsonHTTPResponse(status int, body string) *http.Response {
 	}
 }
 
+func TestDeepSeekHolidaysCoverDisabledProviders(t *testing.T) {
+	fixture := newProviderTestFixture(t)
+	fixture.handler.nowFn = func() time.Time { return time.Date(2026, time.December, 31, 10, 0, 0, 0, time.UTC) }
+
+	calendars := fixture.handler.deepSeekHolidays([]balanceProviderTarget{{
+		spec:     providerid.Spec{ID: providerid.IDDeepSeek},
+		disabled: true,
+	}})
+	if len(calendars) != 2 || calendars[1].Year != 2027 {
+		t.Fatalf("expected the disabled DeepSeek row to keep its pricing calendars, got %+v", calendars)
+	}
+}
+
 func TestProviderBalancesListRefreshAndCache(t *testing.T) {
 	fixture := newProviderTestFixture(t)
+	fixture.handler.nowFn = func() time.Time { return time.Date(2026, time.December, 31, 10, 0, 0, 0, time.UTC) }
 
 	const (
 		deepSeekKey        = "deepseek-fixture-token-alpha"
@@ -122,6 +137,9 @@ func TestProviderBalancesListRefreshAndCache(t *testing.T) {
 	initial := listBalances("initial")
 	if len(initial.Providers) != 1 || initial.Providers[0].OfficialProvider != "deepseek" || initial.Providers[0].Keys[0].Status != "unfetched" {
 		t.Fatalf("expected only an unfetched DeepSeek entry, got %+v", initial.Providers)
+	}
+	if len(initial.DeepSeekHolidays) != 2 || initial.DeepSeekHolidays[1].Year != 2027 || !slices.Contains(initial.DeepSeekHolidays[1].OffDays, "2027-01-01") {
+		t.Fatalf("expected the upcoming Beijing-year holiday calendar in the cached response, got %+v", initial.DeepSeekHolidays)
 	}
 	if len(requests) != 0 {
 		t.Fatalf("GET /balances must not perform outbound calls, got %v", requests)
@@ -234,6 +252,165 @@ func TestProviderBalancesListRefreshAndCache(t *testing.T) {
 	}
 	if websiteOfProvider(t, fixture.client, fixture.baseURL, openRouterID).BalanceKeyConfigured {
 		t.Fatal("cleared balance key still reported as configured")
+	}
+}
+
+func TestProviderBalancesScheduledRefreshSharesQuotaInterval(t *testing.T) {
+	fixture := newProviderTestFixture(t)
+	handler := fixture.handler
+	ctx := t.Context()
+	unsavedAttempts := make(map[string]int64)
+	var elapsedMS atomic.Int64
+	start := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	handler.nowFn = func() time.Time { return start.Add(time.Duration(elapsedMS.Load()) * time.Millisecond) }
+
+	connection := func(name, baseURL string, disabled bool, keys ...string) map[string]any {
+		entries := make([]map[string]string, 0, len(keys))
+		for _, key := range keys {
+			entries = append(entries, map[string]string{"api-key": key})
+		}
+		return map[string]any{"name": name, "base-url": baseURL, "disabled": disabled, "api-key-entries": entries}
+	}
+	fixture.state.mu.Lock()
+	fixture.state.oaiProviders = []map[string]any{
+		connection("DeepSeek", "https://api.deepseek.com/v1", false, "ds-active-a", "ds-active-b"),
+		connection("OpenCode Go", "https://opencode.ai/zen/go/v1", false, "oc-active"),
+		connection("OpenRouter", "https://openrouter.ai/api/v1", false, "or-inference"),
+		connection("Disabled", "https://api.deepseek.com/v1", true, "ds-disabled"),
+		connection("OpenCode Zen", "https://opencode.ai/zen/v1", false, "oc-zen"),
+	}
+	fixture.state.mu.Unlock()
+
+	var mu sync.Mutex
+	var seen []string
+	handler.outboundTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		key := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+		mu.Lock()
+		seen = append(seen, key)
+		mu.Unlock()
+		switch req.URL.String() {
+		case deepSeekBalanceEndpoint:
+			return jsonHTTPResponse(http.StatusOK, `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"11","granted_balance":"1","topped_up_balance":"10"}]}`), nil
+		case openCodeGoUsageURL:
+			return jsonHTTPResponse(http.StatusServiceUnavailable, `{}`), nil
+		case openRouterCreditsURL:
+			return jsonHTTPResponse(http.StatusOK, `{"data":{"total_credits":20,"total_usage":7}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected provider endpoint %s", req.URL)
+		}
+	})
+	checkRound := func(elapsed time.Duration, want ...string) {
+		t.Helper()
+		elapsedMS.Store(elapsed.Milliseconds())
+		seen = nil
+		if err := handler.runProviderBalanceAutoRefreshRound(ctx, unsavedAttempts); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(seen)
+		if !slices.Equal(seen, want) {
+			t.Fatalf("outbound keys after %s = %v, want %v", elapsed, seen, want)
+		}
+	}
+
+	setAutoRefreshPolicy(t, handler, `{"interval_minutes":0,"refresh_on_reset":true}`)
+	checkRound(0)
+	setAutoRefreshPolicy(t, handler, `{"interval_minutes":10,"refresh_on_reset":false}`)
+	if _, err := handler.repo.SQL().ExecContext(ctx, `CREATE TRIGGER reject_balance_audit BEFORE INSERT ON audit_events
+		WHEN NEW.action = 'provider.balance_check' AND NEW.result = 'attempt'
+		BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.runProviderBalanceAutoRefreshRound(ctx, unsavedAttempts); err == nil || len(seen) != 0 {
+		t.Fatalf("failed audit must block scheduled balance requests: err=%v calls=%d", err, len(seen))
+	}
+	if _, err := handler.repo.SQL().ExecContext(ctx, `DROP TRIGGER reject_balance_audit`); err != nil {
+		t.Fatal(err)
+	}
+	checkRound(time.Minute, "ds-active-a", "ds-active-b", "oc-active")
+	checkRound(6 * time.Minute)
+
+	// A newly configured OpenRouter account key is fetched on the next tick. Its inference key
+	// cannot substitute for it, and the other connections (including a failed read) are still fresh.
+	body := `{"family":"openai-compatibility","name":"OpenRouter","base_url":"https://openrouter.ai/api/v1","balance_key":"or-management"}`
+	response, raw := doJSON(t, fixture.client, http.MethodPut, fixture.baseURL+providersEndpoint+"/openai-compat-2", body)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("save OpenRouter balance key = %d: %s", response.StatusCode, raw)
+	}
+	checkRound(7*time.Minute, "or-management")
+
+	// A targeted manual check updates the same cache and postpones only that key's scheduled read.
+	elapsedMS.Store((8 * time.Minute).Milliseconds())
+	response, raw = doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh", `{"provider_id":"openai-compat-0","key_index":0}`)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("manual refresh = %d: %s", response.StatusCode, raw)
+	}
+
+	// Shortening the interval is honored without restarting the worker.
+	setAutoRefreshPolicy(t, handler, `{"interval_minutes":5,"refresh_on_reset":false}`)
+	checkRound(9*time.Minute, "ds-active-b", "oc-active")
+	checkRound(12*time.Minute, "or-management")
+
+	response, raw = doJSON(t, fixture.client, http.MethodGet, fixture.baseURL+providersEndpoint+"/balances", "")
+	var balances ProviderBalancesResponseDTO
+	if response.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &balances) != nil || len(balances.Providers) != 3 {
+		t.Fatalf("cached provider balances = %d: %s", response.StatusCode, raw)
+	}
+	for _, provider := range balances.Providers {
+		switch provider.OfficialProvider {
+		case "deepseek":
+			if len(provider.Keys) != 2 || provider.Keys[0].ObservedAtMS != start.Add(8*time.Minute).UnixMilli() || provider.Keys[1].ObservedAtMS != start.Add(9*time.Minute).UnixMilli() {
+				t.Fatalf("incorrect per-key observations: %+v", provider.Keys)
+			}
+		case "opencode":
+			if provider.Keys[0].Status != "error" || provider.Keys[0].HTTPStatus != http.StatusServiceUnavailable {
+				t.Fatalf("failed scheduled checks should be visible in the cached reading: %+v", provider.Keys)
+			}
+		case "openrouter":
+			if credits := provider.Keys[0].OpenRouter; credits == nil || credits.RemainingCredits != 13 {
+				t.Fatalf("scheduled credits not cached: %+v", provider.Keys)
+			}
+		}
+	}
+
+	setAutoRefreshPolicy(t, handler, `{"interval_minutes":0,"refresh_on_reset":true}`)
+	checkRound(time.Hour)
+}
+
+func TestProviderBalancesScheduledRefreshBacksOffAfterCacheWriteFailure(t *testing.T) {
+	fixture := newProviderTestFixture(t)
+	handler := fixture.handler
+	ctx := t.Context()
+	unsavedAttempts := make(map[string]int64)
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	handler.nowFn = func() time.Time { return now }
+	fixture.state.mu.Lock()
+	fixture.state.oaiProviders = []map[string]any{{
+		"name": "DeepSeek", "base-url": "https://api.deepseek.com/v1", "api-keys": []string{"ds-active"},
+	}}
+	fixture.state.mu.Unlock()
+	var calls atomic.Int32
+	handler.outboundTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return jsonHTTPResponse(http.StatusServiceUnavailable, `{}`), nil
+	})
+	setAutoRefreshPolicy(t, handler, `{"interval_minutes":10,"refresh_on_reset":false}`)
+	if _, err := handler.repo.SQL().ExecContext(ctx, `CREATE TRIGGER reject_balance_cache BEFORE INSERT ON ui_preferences
+		WHEN NEW.pref_key = 'omc_provider_balances' BEGIN SELECT RAISE(ABORT, 'cache unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.runProviderBalanceAutoRefreshRound(ctx, unsavedAttempts); err == nil || calls.Load() != 1 {
+		t.Fatalf("expected a failed cache write after one attempt: calls=%d, err=%v", calls.Load(), err)
+	}
+	if _, err := handler.repo.SQL().ExecContext(ctx, `DROP TRIGGER reject_balance_cache`); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := handler.runProviderBalanceAutoRefreshRound(ctx, unsavedAttempts); err != nil || calls.Load() != 1 {
+		t.Fatalf("cache write failure must not trigger another request next tick: calls=%d, err=%v", calls.Load(), err)
+	}
+	now = now.Add(9 * time.Minute)
+	if err := handler.runProviderBalanceAutoRefreshRound(ctx, unsavedAttempts); err != nil || calls.Load() != 2 {
+		t.Fatalf("expected a retry at the configured interval: calls=%d, err=%v", calls.Load(), err)
 	}
 }
 
@@ -1088,4 +1265,402 @@ func TestProviderBalancesSkipsDisabledExceptExplicitDrawerQuery(t *testing.T) {
 		t.Fatalf("expected 0 outbound calls when all disabled, got %v", calledAuths)
 	}
 	mu.Unlock()
+}
+
+func TestGroupedProviderBalancesPerMemberEndpointClassificationAndLegacyOpenRouterKeys(t *testing.T) {
+	t.Run("mixed_endpoint_group_never_sends_relay_key_to_deepseek_and_control_sends_both", func(t *testing.T) {
+		fixture := newProviderTestFixture(t)
+		fixture.state.mu.Lock()
+		fixture.state.storedGroups = map[string][]map[string]any{
+			"codex": {
+				{
+					"name":     "mixed-ds-relay",
+					"base-url": "https://api.deepseek.com/v1",
+					"keys": []any{
+						map[string]any{"api-key": "sk-ds-primary"},
+						map[string]any{"api-key": "sk-relay-sibling", "base-url": "https://relay.example.test/v1"},
+					},
+				},
+				{
+					"name":     "mixed-relay-ds",
+					"base-url": "https://relay.example.test/v1",
+					"keys": []any{
+						map[string]any{"api-key": "sk-relay-first"},
+						map[string]any{"api-key": "sk-ds-second", "base-url": "https://api.deepseek.com/v1"},
+					},
+				},
+				{
+					"name":     "both-ds",
+					"base-url": "https://api.deepseek.com/v1",
+					"keys": []any{
+						map[string]any{"api-key": "sk-ds-ctrl-0"},
+						map[string]any{"api-key": "sk-ds-ctrl-1"},
+					},
+				},
+			},
+		}
+		fixture.state.codexProviders = flattenGroups("codex", fixture.state.storedGroups["codex"], nil)
+		fixture.state.mu.Unlock()
+
+		var (
+			mu          sync.Mutex
+			calledAuths []string
+		)
+		fixture.handler.outboundTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			calledAuths = append(calledAuths, req.Header.Get("Authorization"))
+			mu.Unlock()
+			return jsonHTTPResponse(http.StatusOK, `{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"9.50","granted_balance":"0.00","topped_up_balance":"9.50"}]}`), nil
+		})
+
+		// 1. GET /balances?connection=true classifies each key by its own member endpoint and preserves group-relative indices.
+		resp, rawBody := getJSON(t, fixture.client, fixture.baseURL+providersEndpoint+"/balances?connection=true")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET grouped balances = %d %s", resp.StatusCode, rawBody)
+		}
+		var listed ProviderBalancesResponseDTO
+		if err := json.Unmarshal(rawBody, &listed); err != nil {
+			t.Fatal(err)
+		}
+		byID := make(map[string]ProviderBalanceItemDTO, len(listed.Providers))
+		for _, item := range listed.Providers {
+			byID[item.ProviderID] = item
+		}
+		if len(byID["codex-0"].Keys) != 1 || byID["codex-0"].Keys[0].KeyIndex != 0 {
+			t.Fatalf("mixed-ds-relay keys = %+v, want only key_index 0", byID["codex-0"].Keys)
+		}
+		if len(byID["codex-2"].Keys) != 1 || byID["codex-2"].Keys[0].KeyIndex != 1 {
+			t.Fatalf("mixed-relay-ds keys = %+v, want only key_index 1", byID["codex-2"].Keys)
+		}
+		if len(byID["codex-4"].Keys) != 2 || byID["codex-4"].Keys[0].KeyIndex != 0 || byID["codex-4"].Keys[1].KeyIndex != 1 {
+			t.Fatalf("both-ds control keys = %+v, want key_index 0 and 1", byID["codex-4"].Keys)
+		}
+
+		// 2. Refresh all grouped connections sends ONLY official DeepSeek keys (never relay keys!).
+		resp, rawBody = doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true", `{}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST grouped balances refresh = %d %s", resp.StatusCode, rawBody)
+		}
+		mu.Lock()
+		gotAuths := slices.Clone(calledAuths)
+		calledAuths = nil
+		mu.Unlock()
+		slices.Sort(gotAuths)
+		wantAuths := []string{
+			"Bearer sk-ds-ctrl-0",
+			"Bearer sk-ds-ctrl-1",
+			"Bearer sk-ds-primary",
+			"Bearer sk-ds-second",
+		}
+		if !slices.Equal(gotAuths, wantAuths) {
+			t.Fatalf("queried DeepSeek auths = %v, want %v (relay keys must never be sent)", gotAuths, wantAuths)
+		}
+
+		// 3. Key-specific refresh on mixed-relay-ds (codex-2): key_index 1 succeeds, key_index 0 (relay) returns 404.
+		resp, rawBody = doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true",
+			`{"provider_id":"codex-2","key_index":0}`)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("relay key_index=0 refresh = %d %s, want 404", resp.StatusCode, rawBody)
+		}
+		resp, rawBody = doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true",
+			`{"provider_id":"codex-2","key_index":1}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("deepseek key_index=1 refresh = %d %s, want 200", resp.StatusCode, rawBody)
+		}
+		mu.Lock()
+		singleAuths := slices.Clone(calledAuths)
+		mu.Unlock()
+		if !slices.Equal(singleAuths, []string{"Bearer sk-ds-second"}) {
+			t.Fatalf("key_index=1 refresh auths = %v, want [Bearer sk-ds-second]", singleAuths)
+		}
+	})
+
+	t.Run("openrouter_anchor_authoritative_single_legacy_reused_and_conflicting_legacy_refused", func(t *testing.T) {
+		fixture := newProviderTestFixture(t)
+		ctx := context.Background()
+		fixture.state.mu.Lock()
+		fixture.state.storedGroups = map[string][]map[string]any{
+			"codex": {
+				{
+					"name":     "or-anchor-wins",
+					"base-url": "https://openrouter.ai/api/v1",
+					"keys":     []any{map[string]any{"api-key": "sk-or-a1"}, map[string]any{"api-key": "sk-or-a2"}},
+				},
+				{
+					"name":     "or-legacy-single",
+					"base-url": "https://openrouter.ai/api/v1",
+					"keys":     []any{map[string]any{"api-key": "sk-or-b1"}, map[string]any{"api-key": "sk-or-b2"}},
+				},
+				{
+					"name":     "or-legacy-conflict",
+					"base-url": "https://openrouter.ai/api/v1",
+					"keys":     []any{map[string]any{"api-key": "sk-or-c1"}, map[string]any{"api-key": "sk-or-c2"}, map[string]any{"api-key": "sk-or-c3"}},
+				},
+			},
+		}
+		fixture.state.codexProviders = flattenGroups("codex", fixture.state.storedGroups["codex"], nil)
+		fixture.state.mu.Unlock()
+
+		seal := func(plain string) string {
+			s, err := fixture.handler.sealProviderBalanceKey(plain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		balanceKeysDoc, _ := json.Marshal(map[string]string{
+			"codex-0": seal("sk-or-mgmt-anchor"),
+			"codex-1": seal("sk-or-mgmt-old-ignored"),
+			"codex-3": seal("sk-or-mgmt-legacy-single"),
+			"codex-5": seal("sk-or-mgmt-conflict-1"),
+			"codex-6": seal("sk-or-mgmt-conflict-2"),
+		})
+		if err := fixture.handler.repo.PutPreference(ctx, repository.PreferenceProviderBalanceKeys, string(balanceKeysDoc)); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			mu          sync.Mutex
+			calledAuths []string
+		)
+		fixture.handler.outboundTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			calledAuths = append(calledAuths, req.Header.Get("Authorization"))
+			mu.Unlock()
+			return jsonHTTPResponse(http.StatusOK, `{"data":{"total_credits":100.0,"total_usage":25.0}}`), nil
+		})
+
+		// 1. GET /providers?connection=true shows masks for anchor-wins and legacy-single,
+		// and does not mark conflicting-legacy configured or leak either secret.
+		resp, rawBody := getJSON(t, fixture.client, fixture.baseURL+providersEndpoint+"?connection=true&include_keys=true")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET grouped providers = %d %s", resp.StatusCode, rawBody)
+		}
+		if strings.Contains(string(rawBody), "sk-or-mgmt-") {
+			t.Fatalf("raw OpenRouter management key leaked in provider list: %s", rawBody)
+		}
+		var provList ManagementProviderListResponseDTO
+		if err := json.Unmarshal(rawBody, &provList); err != nil {
+			t.Fatal(err)
+		}
+		provByID := make(map[string]ProviderItemDTO, len(provList.Providers))
+		for _, item := range provList.Providers {
+			provByID[item.ID] = item
+		}
+		if !provByID["codex-0"].BalanceKeyConfigured || !provByID["codex-2"].BalanceKeyConfigured {
+			t.Fatalf("expected anchor and single-legacy OpenRouter connections configured: codex-0=%+v codex-2=%+v", provByID["codex-0"], provByID["codex-2"])
+		}
+		if provByID["codex-4"].BalanceKeyConfigured || provByID["codex-4"].BalanceKeyMask != "" {
+			t.Fatalf("conflicting legacy OpenRouter connection must not silently pick a key: %+v", provByID["codex-4"])
+		}
+
+		// 2. Bulk GET /balances?connection=true includes codex-0 & codex-2 and omits ambiguous codex-4.
+		resp, rawBody = getJSON(t, fixture.client, fixture.baseURL+providersEndpoint+"/balances?connection=true")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET grouped balances = %d %s", resp.StatusCode, rawBody)
+		}
+		var balList ProviderBalancesResponseDTO
+		if err := json.Unmarshal(rawBody, &balList); err != nil {
+			t.Fatal(err)
+		}
+		if len(balList.Providers) != 2 || balList.Providers[0].ProviderID != "codex-0" || balList.Providers[1].ProviderID != "codex-2" {
+			t.Fatalf("grouped OpenRouter GET list = %+v, want [codex-0, codex-2]", balList.Providers)
+		}
+
+		// 3. Targeted GET and POST refresh on conflicting codex-4 return 409 provider_balance_key_ambiguous without outbound calls or key leakage.
+		resp, rawBody = getJSON(t, fixture.client, fixture.baseURL+providersEndpoint+"/balances?connection=true&provider_id=codex-4")
+		if resp.StatusCode != http.StatusConflict || !strings.Contains(string(rawBody), providerBalanceKeyAmbiguousCode) {
+			t.Fatalf("targeted GET conflicting OpenRouter = %d %s, want 409 %s", resp.StatusCode, rawBody, providerBalanceKeyAmbiguousCode)
+		}
+		resp, rawBody = doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true", `{"provider_id":"codex-4"}`)
+		if resp.StatusCode != http.StatusConflict || !strings.Contains(string(rawBody), providerBalanceKeyAmbiguousCode) {
+			t.Fatalf("targeted POST conflicting OpenRouter = %d %s, want 409 %s", resp.StatusCode, rawBody, providerBalanceKeyAmbiguousCode)
+		}
+		if strings.Contains(string(rawBody), "sk-or-mgmt-") {
+			t.Fatalf("raw OpenRouter key leaked in 409 error: %s", rawBody)
+		}
+
+		// 4. Bulk POST refresh queries anchor key for codex-0 and single legacy key for codex-2, never querying ambiguous codex-4.
+		resp, rawBody = doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true", `{}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("bulk POST grouped OpenRouter = %d %s", resp.StatusCode, rawBody)
+		}
+		mu.Lock()
+		gotAuths := slices.Clone(calledAuths)
+		mu.Unlock()
+		slices.Sort(gotAuths)
+		wantAuths := []string{
+			"Bearer sk-or-mgmt-anchor",
+			"Bearer sk-or-mgmt-legacy-single",
+		}
+		if !slices.Equal(gotAuths, wantAuths) {
+			t.Fatalf("OpenRouter refresh auths = %v, want %v", gotAuths, wantAuths)
+		}
+	})
+
+	t.Run("mixed_status_deepseek_group_excludes_disabled_key_by_default_and_includes_on_opt_in", func(t *testing.T) {
+		fixture := newProviderTestFixture(t)
+		fixture.state.mu.Lock()
+		fixture.state.storedGroups = map[string][]map[string]any{
+			"codex": {{
+				"name":     "mixed-status-ds",
+				"base-url": "https://api.deepseek.com/v1",
+				"keys": []any{
+					map[string]any{"api-key": "sk-ds-enabled"},
+					map[string]any{"api-key": "sk-ds-disabled", "excluded-models": []any{"*"}},
+				},
+			}},
+		}
+		fixture.state.codexProviders = flattenGroups("codex", fixture.state.storedGroups["codex"], nil)
+		fixture.state.mu.Unlock()
+
+		var (
+			mu          sync.Mutex
+			calledAuths []string
+		)
+		fixture.handler.outboundTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			calledAuths = append(calledAuths, req.Header.Get("Authorization"))
+			mu.Unlock()
+			return jsonHTTPResponse(http.StatusOK, `{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"5.00","granted_balance":"0.00","topped_up_balance":"5.00"}]}`), nil
+		})
+
+		// 1. Default POST refresh without include_disabled must send ONLY enabled key 0.
+		resp, rawBody := doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true", `{}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("default grouped refresh = %d %s", resp.StatusCode, rawBody)
+		}
+		mu.Lock()
+		gotAuths := slices.Clone(calledAuths)
+		calledAuths = nil
+		mu.Unlock()
+		if !slices.Equal(gotAuths, []string{"Bearer sk-ds-enabled"}) {
+			t.Fatalf("default refresh sent disabled member key: %v", gotAuths)
+		}
+
+		// 2. Targeted key_index=1 (disabled) without include_disabled returns 409 provider_disabled.
+		resp, rawBody = doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true", `{"provider_id":"codex-0","key_index":1}`)
+		if resp.StatusCode != http.StatusConflict || !strings.Contains(string(rawBody), "provider_disabled") {
+			t.Fatalf("disabled key_index=1 refresh = %d %s, want 409 provider_disabled", resp.StatusCode, rawBody)
+		}
+
+		// 3. Opt-in include_disabled=true refreshes BOTH keys with original group-relative indexes 0 and 1.
+		resp, rawBody = doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true", `{"provider_id":"codex-0","include_disabled":true}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("include_disabled grouped refresh = %d %s", resp.StatusCode, rawBody)
+		}
+		var out ProviderBalancesResponseDTO
+		if err := json.Unmarshal(rawBody, &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Providers) != 1 || len(out.Providers[0].Keys) != 2 || out.Providers[0].Keys[0].KeyIndex != 0 || out.Providers[0].Keys[1].KeyIndex != 1 {
+			t.Fatalf("include_disabled keys = %+v, want indices 0 and 1", out.Providers)
+		}
+		mu.Lock()
+		gotAuths = slices.Clone(calledAuths)
+		mu.Unlock()
+		slices.Sort(gotAuths)
+		if !slices.Equal(gotAuths, []string{"Bearer sk-ds-disabled", "Bearer sk-ds-enabled"}) {
+			t.Fatalf("include_disabled auths = %v", gotAuths)
+		}
+	})
+
+	t.Run("grouped_openrouter_reading_with_relay_anchor_is_retained_in_cache", func(t *testing.T) {
+		fixture := newProviderTestFixture(t)
+		ctx := context.Background()
+		fixture.state.mu.Lock()
+		fixture.state.storedGroups = map[string][]map[string]any{
+			"codex": {{
+				"name":     "or-relay-anchor",
+				"base-url": "https://openrouter.ai/api/v1",
+				"keys": []any{
+					map[string]any{"api-key": "sk-relay-anchor", "base-url": "https://relay.example.test/v1"},
+					map[string]any{"api-key": "sk-or-member"},
+				},
+			}},
+		}
+		fixture.state.codexProviders = flattenGroups("codex", fixture.state.storedGroups["codex"], nil)
+		fixture.state.mu.Unlock()
+
+		sealed, err := fixture.handler.sealProviderBalanceKey("sk-or-mgmt-anchor-kept")
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, _ := json.Marshal(map[string]string{"codex-0": sealed})
+		if err := fixture.handler.repo.PutPreference(ctx, repository.PreferenceProviderBalanceKeys, string(doc)); err != nil {
+			t.Fatal(err)
+		}
+		fixture.handler.outboundTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			return jsonHTTPResponse(http.StatusOK, `{"data":{"total_credits":50.0,"total_usage":10.0}}`), nil
+		})
+
+		resp, rawBody := doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true", `{"provider_id":"codex-0"}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("grouped OpenRouter refresh = %d %s", resp.StatusCode, rawBody)
+		}
+
+		// Subsequent grouped GET must find the cached reading (not pruned to unfetched!).
+		resp, rawBody = getJSON(t, fixture.client, fixture.baseURL+providersEndpoint+"/balances?connection=true")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("grouped OpenRouter GET = %d %s", resp.StatusCode, rawBody)
+		}
+		var out ProviderBalancesResponseDTO
+		if err := json.Unmarshal(rawBody, &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Providers) != 1 || len(out.Providers[0].Keys) != 1 || out.Providers[0].Keys[0].Status != "ok" || out.Providers[0].Keys[0].OpenRouter == nil || out.Providers[0].Keys[0].OpenRouter.RemainingCredits != 40.0 {
+			t.Fatalf("cached grouped OpenRouter reading was pruned or missing: %+v", out.Providers)
+		}
+	})
+
+	t.Run("mixed_official_vendors_key_index_0_ignores_disabled_sibling_vendor", func(t *testing.T) {
+		fixture := newProviderTestFixture(t)
+		fixture.state.mu.Lock()
+		fixture.state.storedGroups = map[string][]map[string]any{
+			"codex": {{
+				"name":     "mixed-official",
+				"base-url": "https://api.deepseek.com/v1",
+				"keys": []any{
+					map[string]any{"api-key": "sk-ds-live", "base-url": "https://api.deepseek.com/v1"},
+					map[string]any{"api-key": "sk-oc-disabled", "base-url": "https://opencode.ai/zen/go/v1", "excluded-models": []any{"*"}},
+				},
+			}},
+		}
+		fixture.state.codexProviders = flattenGroups("codex", fixture.state.storedGroups["codex"], nil)
+		fixture.state.mu.Unlock()
+
+		var mu sync.Mutex
+		var calledAuths []string
+		fixture.handler.outboundTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			calledAuths = append(calledAuths, req.Header.Get("Authorization"))
+			mu.Unlock()
+			return jsonHTTPResponse(http.StatusOK, `{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"9.00","granted_balance":"0.00","topped_up_balance":"9.00"}]}`), nil
+		})
+
+		// 1. Targeted key_index=0 refreshes enabled DeepSeek key 0 without being blocked by disabled OpenCode Go key 1!
+		resp, rawBody := doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true", `{"provider_id":"codex-0","key_index":0}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("key_index=0 refresh with disabled sibling vendor = %d %s", resp.StatusCode, rawBody)
+		}
+		mu.Lock()
+		gotAuths := slices.Clone(calledAuths)
+		calledAuths = nil
+		mu.Unlock()
+		if !slices.Equal(gotAuths, []string{"Bearer sk-ds-live"}) {
+			t.Fatalf("key_index=0 called wrong auths: %v", gotAuths)
+		}
+
+		// 2. Index-less refresh on codex-0 refreshes enabled DeepSeek key 0 and skips disabled OpenCode Go sibling!
+		resp, rawBody = doJSON(t, fixture.client, http.MethodPost, fixture.baseURL+providersEndpoint+"/balances/refresh?connection=true", `{"provider_id":"codex-0"}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("index-less refresh on mixed enabled/disabled vendors = %d %s", resp.StatusCode, rawBody)
+		}
+		mu.Lock()
+		gotAuths = slices.Clone(calledAuths)
+		mu.Unlock()
+		if !slices.Equal(gotAuths, []string{"Bearer sk-ds-live"}) {
+			t.Fatalf("index-less refresh called wrong auths: %v", gotAuths)
+		}
+	})
 }
