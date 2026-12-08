@@ -126,6 +126,7 @@ interface SelectContentProps extends SelectPrimitive.Popup.Props {
   alignOffset?: SelectPrimitive.Positioner.Props['alignOffset'];
   alignItemWithTrigger?: boolean;
   matchTriggerWidth?: boolean | number;
+  footer?: React.ReactNode;
 }
 
 function SelectContent({
@@ -137,6 +138,7 @@ function SelectContent({
   alignOffset = 0,
   alignItemWithTrigger = false,
   matchTriggerWidth = true,
+  footer,
   style,
   ...props
 }: SelectContentProps) {
@@ -171,6 +173,7 @@ function SelectContent({
           <SelectPrimitive.List data-slot="select-list" className="flex flex-col gap-0.5 outline-none">
             {children}
           </SelectPrimitive.List>
+          {footer}
         </SelectPrimitive.Popup>
       </SelectPrimitive.Positioner>
     </SelectPrimitive.Portal>
@@ -270,6 +273,7 @@ export interface SimpleSelectProps<V extends SelectPrimitiveValue = string> {
   'aria-label'?: string;
   'aria-labelledby'?: string;
   'aria-describedby'?: string;
+  'aria-invalid'?: React.AriaAttributes['aria-invalid'];
   'data-testid'?: string;
 }
 
@@ -340,6 +344,7 @@ function Select<V extends SelectPrimitiveValue = string>(rawProps: SimpleSelectP
     'aria-label': ariaLabel,
     'aria-labelledby': ariaLabelledBy,
     'aria-describedby': ariaDescribedBy,
+    'aria-invalid': ariaInvalid,
     'data-testid': testId,
   } = rawProps;
 
@@ -415,6 +420,7 @@ function Select<V extends SelectPrimitiveValue = string>(rawProps: SimpleSelectP
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
         aria-describedby={ariaDescribedBy}
+        aria-invalid={ariaInvalid}
         data-testid={testId}
       >
         <SelectValue placeholder={placeholder}>

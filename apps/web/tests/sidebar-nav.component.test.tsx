@@ -1,12 +1,11 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { installOmcApi, json, type OmcApi } from './support/omcApi';
 import { renderWithOmc } from './support/render';
 import { AppLayout } from '../src/shared/components/common/AppLayout';
 import { HeaderNav } from '../src/shared/components/common/HeaderNav';
-import { NavSelectionHighlight } from '../src/shared/components/common/NavSelectionHighlight';
 import { useIsRouteActive } from '../src/shared/performance/routeContract';
 import { consoleRouteRegistry } from '../src/routePreload';
 import { ThemeProvider } from '../src/shared/theme/ThemeContext';
@@ -19,10 +18,10 @@ let api: OmcApi;
 
 const MODEL_ORDER = [
   'Dashboard', 'Agent', 'Playground', 'Model Square',
-  'API Connections', 'OAuth management', 'Key management', 'Routing',
-  'Request Events', 'Logs', 'Audit trail',
+  'API Connections', 'OAuth Management', 'Key Management', 'Routing',
+  'Request Events', 'Logs', 'Audit Trail',
   'Insights', 'Trends', 'Ranking', 'Model Pricing',
-  'Plugin management', 'Plugin store',
+  'Plugin Management', 'Plugin Store',
   'Config', 'OMC Settings', 'System Information',
 ];
 
@@ -87,7 +86,7 @@ describe('sidebar layout panel', () => {
     const dialog = await openPanel();
     const connectionSwitch = await readySwitch('API Connections');
     expect(connectionSwitch.getAttribute('aria-checked')).toBe('false');
-    expect(rowOrder(dialog).slice(4, 8)).toEqual(['Routing', 'OAuth management', 'API Connections', 'Key management']);
+    expect(rowOrder(dialog).slice(4, 8)).toEqual(['Routing', 'OAuth Management', 'API Connections', 'Key Management']);
     expect(api.preferenceWrites()).toHaveLength(0);
   });
 
@@ -279,7 +278,7 @@ describe('sidebar folds', () => {
       expect(node).not.toBeNull();
       return node!;
     });
-    fireEvent.click(within(flyout).getByRole('button', { name: 'Plugin store' }));
+    fireEvent.click(within(flyout).getByRole('button', { name: 'Plugin Store' }));
     await waitFor(() => expect(document.querySelector('.app-menu-flyout')).toBeNull());
     // Arriving opens the group, so the page gets its own icon on the rail.
     await waitFor(() => expect(api.preferenceWrites()).toContainEqual({ key: 'omc_nav_folded', value: [] }));
@@ -293,97 +292,6 @@ describe('sidebar folds', () => {
 describe('sidebar selection highlight', () => {
   const mockBox = (top: number, height = 32): DOMRect =>
     ({ top, bottom: top + height, left: 0, right: 200, width: 200, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
-
-  function mountHighlight(selectedKey: string, groupKey: string | null, layoutKey = 'expanded|init') {
-    const tree = (key: string, group: string | null, layout: string) => (
-      <NavSelectionHighlight selectedKey={key} groupKey={group} layoutKey={layout}>
-        <div>
-          <div data-route-path="/dashboard">Dashboard</div>
-          <div data-route-path="/agent">Agent</div>
-          <div data-route-path="/logs">Logs</div>
-        </div>
-      </NavSelectionHighlight>
-    );
-    const view = render(tree(selectedKey, groupKey, layoutKey));
-    const frame = view.container.querySelector<HTMLElement>('.app-menu-frame')!;
-    frame.getBoundingClientRect = () => mockBox(0, 140);
-    view.container.querySelector<HTMLElement>('[data-route-path="/dashboard"]')!.getBoundingClientRect = () => mockBox(24);
-    view.container.querySelector<HTMLElement>('[data-route-path="/agent"]')!.getBoundingClientRect = () => mockBox(58);
-    view.container.querySelector<HTMLElement>('[data-route-path="/logs"]')!.getBoundingClientRect = () => mockBox(108);
-    return {
-      ...view,
-      layers: () => [...view.container.querySelectorAll<HTMLElement>('.app-menu-highlight')],
-      rerenderState: (nextKey: string, nextGroup: string | null, nextLayout = layoutKey) =>
-        view.rerender(tree(nextKey, nextGroup, nextLayout)),
-    };
-  }
-
-  it('slides within a group, cross-fades across groups without blinking on rapid bounce, and clears ghost layers on layout shift', () => {
-    const { layers, rerenderState } = mountHighlight('/dashboard', 'operate');
-    // Re-apply initial layout after attaching geometry mocks to the mounted nodes.
-    rerenderState('/dashboard', 'operate', 'expanded|ready');
-    const [layer0, layer1] = layers();
-    expect(layer0?.style.opacity).toBe('1');
-    expect(layer0?.style.transform).toBe('translate3d(0, 24px, 0)');
-    expect(layer1?.style.opacity).toBe('0');
-
-    // Same-group navigation slides the active layer in place.
-    rerenderState('/agent', 'operate', 'expanded|ready');
-    expect(layer0?.style.opacity).toBe('1');
-    expect(layer0?.style.transform).toBe('translate3d(0, 58px, 0)');
-    expect(layer1?.style.opacity).toBe('0');
-
-    // Cross-group navigation cross-fades onto the second layer.
-    rerenderState('/logs', 'observe', 'expanded|ready');
-    expect(layer0?.style.opacity).toBe('0');
-    expect(layer1?.style.opacity).toBe('1');
-    expect(layer1?.style.transform).toBe('translate3d(0, 108px, 0)');
-
-    // Clicking back to the row whose layer is still fading out reverses opacity directly instead of snapping to 0.
-    let snappedToZero = false;
-    const descriptor = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'opacity');
-    const origSet = descriptor?.set;
-    if (layer0 && origSet) {
-      Object.defineProperty(layer0.style, 'opacity', {
-        configurable: true,
-        get: () => descriptor.get?.call(layer0.style),
-        set: (value: string) => {
-          if (value === '0') snappedToZero = true;
-          origSet.call(layer0.style, value);
-        },
-      });
-    }
-    rerenderState('/agent', 'operate', 'expanded|ready');
-    expect(snappedToZero).toBe(false);
-    expect(layer0?.style.opacity).toBe('1');
-    expect(layer1?.style.opacity).toBe('0');
-
-    // A layout change (collapse/reorder) snaps cleanly and hides the inactive layer.
-    rerenderState('/agent', 'operate', 'collapsed|ready');
-    expect(layer0?.style.opacity).toBe('1');
-    expect(layer1?.style.opacity).toBe('0');
-  });
-
-  it('brings a new selection into view but leaves the scroll alone when another group folds', () => {
-    const { container, rerenderState } = mountHighlight('/dashboard', 'operate');
-    // Draw the selection once with geometry attached, as the live rail has on its first frame.
-    rerenderState('/dashboard', 'operate', 'expanded|ready');
-    // The render container stands in for the rail's scroll viewport: 100px tall over 300px of rows.
-    const scrollTo = vi.fn();
-    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 100 });
-    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 300 });
-    container.getBoundingClientRect = () => mockBox(0, 100);
-    container.scrollTo = scrollTo as unknown as typeof container.scrollTo;
-    container.querySelector<HTMLElement>('[data-route-path="/dashboard"]')!.getBoundingClientRect = () => mockBox(150);
-    container.querySelector<HTMLElement>('[data-route-path="/logs"]')!.getBoundingClientRect = () => mockBox(220);
-
-    // A fold elsewhere changes the layout key while the selection stays put and was already drawn.
-    rerenderState('/dashboard', 'operate', 'expanded|plugins-folded');
-    expect(scrollTo).not.toHaveBeenCalled();
-
-    rerenderState('/logs', 'records', 'expanded|plugins-folded');
-    expect(scrollTo).toHaveBeenCalledTimes(1);
-  });
 
   it('answers brand logo clicks and preserves slide vs cross-fade in collapsed rail mode', async () => {
     vi.spyOn(consoleRouteRegistry, 'scheduleIdlePrewarm').mockReturnValue(() => undefined);

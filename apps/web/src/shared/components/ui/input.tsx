@@ -204,7 +204,7 @@ export function Input({
         </button>
       )}
       {showCount && props.maxLength !== undefined && (
-        <span data-slot="input-count" className="inline-flex items-center shrink-0 font-mono text-caption text-meta tabular-nums select-none" aria-hidden="true">
+        <span data-slot="input-count" className="inline-flex items-center shrink-0 font-sans text-caption text-meta tabular-nums select-none" aria-hidden="true">
           {`${value !== undefined && value !== null ? String(value).length : 0} / ${props.maxLength}`}
         </span>
       )}
@@ -234,7 +234,7 @@ export function PasswordInput({
 }: PasswordInputProps) {
   const [isVisible, setIsVisible] = React.useState(false);
   const [hasToggled, setHasToggled] = React.useState(false);
-  const swap = hasToggled ? ' omc-icon-swap' : '';
+  const swap = hasToggled ? ' omc-icon-state-swap' : '';
   const label = isVisible ? hideLabel : revealLabel;
   return (
     <Input

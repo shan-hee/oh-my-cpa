@@ -94,6 +94,7 @@ export const ConfigPage: React.FC = () => {
     stringMapIssues,
     patternRulesIssues,
     serverIdIssues,
+    numberDrafts,
     firstFieldErrorMessage,
     hasYamlErrors,
     hasConfigErrors,
@@ -247,13 +248,16 @@ export const ConfigPage: React.FC = () => {
     for (const fieldId of Object.keys(serverIdIssues)) {
       changed.add(fieldId);
     }
+    for (const fieldId of Object.keys(numberDrafts)) {
+      changed.add(fieldId);
+    }
     if (hasPendingPayloadEdits) {
       changed.add('payloadReplaceRules');
     }
     return changed;
     // rawYaml is the draft's revision: the refs are rewritten before it changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDirty, rawYaml, docRef, serverDocRef, stringMapIssues, patternRulesIssues, serverIdIssues, hasPendingPayloadEdits]);
+  }, [isDirty, rawYaml, docRef, serverDocRef, stringMapIssues, patternRulesIssues, serverIdIssues, numberDrafts, hasPendingPayloadEdits]);
   const changedSectionIds = React.useMemo(
     () => new Set(ALL_CONFIG_FIELDS.filter((field) => changedFieldIds.has(field.id)).map((field) => field.sectionId)),
     [changedFieldIds],
@@ -336,9 +340,12 @@ export const ConfigPage: React.FC = () => {
             </ActionMenu>
           </div>
           {viewMode === 'visual' && (
-            <SearchInput size="sm" className="config-search-input"
+            <SearchInput
+              className="config-search-input"
               label={t('cfg.search_placeholder')}
-              value={searchQuery} onChange={setSearchQuery} />
+              value={searchQuery}
+              onChange={setSearchQuery}
+            />
           )}
         </div>
       ) : (
@@ -482,7 +489,7 @@ export const ConfigPage: React.FC = () => {
                 >
                   <span className="config-nav-btn-left">
                     {sectionIcon(sectionContext, sec.id)}
-                    <span>{t(sec.labelKey)}</span>
+                    <span className="glyph-label">{t(sec.labelKey)}</span>
                   </span>
                   {changedSectionIds.has(sec.id) && (
                     <span className="config-change-dot" role="img" aria-label={t('cfg.source_dirty')} />
@@ -541,7 +548,7 @@ export const ConfigPage: React.FC = () => {
                 )}
                 {rawYaml && (
                   <MetaLine className="text-caption">
-                    <span className="terminal-mono">{`${(new Blob([rawYaml]).size / 1024).toFixed(1)} KB`}</span>
+                    <span className="tabular-nums">{`${(new Blob([rawYaml]).size / 1024).toFixed(1)} KB`}</span>
                     {t('cfg.lines_count', { n: rawYaml.split('\n').length })}
                   </MetaLine>
                 )}
@@ -568,7 +575,7 @@ export const ConfigPage: React.FC = () => {
                   {sourceTools}
                   <span className="action-menu-label">
                     <MetaLine>
-                      <span className="terminal-mono">{`${(new Blob([rawYaml]).size / 1024).toFixed(1)} KB`}</span>
+                      <span className="tabular-nums">{`${(new Blob([rawYaml]).size / 1024).toFixed(1)} KB`}</span>
                       {t('cfg.lines_count', { n: rawYaml.split('\n').length })}
                     </MetaLine>
                   </span>

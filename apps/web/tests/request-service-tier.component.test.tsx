@@ -20,6 +20,8 @@ import * as downloadUtils from '../src/shared/utils/download';
 import { CostBreakdownView } from '../src/features/pricing/components/CostBreakdownView';
 import type { RequestCostBreakdown } from '../src/shared/types/pricing';
 import { RequestRow } from '../src/features/usage/components/RequestRow';
+import { CurrencyDisplayProvider } from '../src/shared/types/CurrencyDisplayContext';
+import { EXCHANGE_RATES_QUERY_KEY } from '../src/shared/types/currencyDisplay';
 import { TokenDisplayProvider } from '../src/shared/types/tokenDisplayContext';
 import { USAGE_FACET_KEYS, type UsageEvent } from '../src/shared/types/usageEvents';
 import { installOmcApi } from './support/omcApi';
@@ -679,6 +681,232 @@ describe('request stream virtualization and desktop/mobile header fold', () => {
       })));
       expect(api.requests.filter(request => request.path === '/usage/events').at(-1)?.query.get('limit')).toBe(String(limit));
       expect(api.requests.filter(request => request.path === '/usage/events').at(-1)?.query.has('cursor')).toBe(false);
+    }
+  });
+
+  it('resolves lazy cell tooltip cards on demand for tokens, aliased/substituted models, metered cost, cache rate, and TPS', async () => {
+    const richEvent: UsageEvent = {
+      ...makeSyntheticEvents(1)[0],
+      id: 701,
+      event_key: 'evt-lazy-tips',
+      model: 'gpt-5-upstream',
+      model_alias: 'gpt-5-alias',
+      response_model: 'gpt-5-served',
+      model_substituted: true,
+      latency_ms: 2000,
+      ttft_ms: 200,
+      cost_usd: 0.042,
+      pricing_status: 'priced',
+      plugin_usage: { plugin_id: 'workbuddy', name: 'credits', value: 3, unit: 'credits' },
+      tokens: {
+        input: 1000,
+        output: 500,
+        reasoning: 100,
+        cached: 400,
+        cache_read: 400,
+        cache_creation: 0,
+        total: 1500,
+      },
+    };
+    const api = installOmcApi({
+      preferences: {
+        omc_models_view: 'call',
+        omc_request_model_icons: false,
+        omc_display_currency: 'CNY',
+        usage_events_view: { preset: '24h', limit: 100, grouping: 'time' },
+      },
+    });
+    api.on('GET', '/usage/ingest-status', () => ({ enabled: true, healthy: true, collector: { mode: 'subscribe', running: true, captured: 1 }, stats: { pending: 0 } }));
+    api.on('GET', '/usage/facets', () => ({ facets: Object.fromEntries(USAGE_FACET_KEYS.map(key => [key, []])) }));
+    api.on('GET', '/usage/events', () => ({ items: [richEvent], has_more: false }));
+    api.on('GET', '/exchange-rates', () => ({
+      base_currency: 'USD',
+      source: 'frankfurter_v2',
+      refresh_interval_hours: 6,
+      rates: [{ currency: 'CNY', rate: 7.0, date: '2026-01-01' }],
+      updated_at_ms: 1_800_000_000_000,
+      attempted_at_ms: 1_800_000_000_000,
+      next_refresh_at_ms: 1_800_021_600_000,
+      last_error: '',
+    }));
+
+    const client = createTestQueryClient();
+    const router = createMemoryRouter([{ path: '/usage/events', element: <UsageEventsPage /> }], { initialEntries: ['/usage/events?preset=24h'] });
+    const { container } = renderWithOmc(
+      <ThemeProvider>
+        <CurrencyDisplayProvider>
+          <TokenDisplayProvider>
+            <RouterProvider router={router} />
+          </TokenDisplayProvider>
+        </CurrencyDisplayProvider>
+      </ThemeProvider>,
+      { client },
+    );
+
+    await waitFor(() => expect(container.querySelector('.request-row')).not.toBeNull());
+    // Lazy rows omit serialized JSON tip cards from the DOM until hovered or focused.
+    expect(container.querySelector('[data-request-tooltip-card]')).toBeNull();
+    const row = container.querySelector<HTMLElement>('.request-row')!;
+    expect(row.dataset.requestEventId).toBe('701');
+
+    const hoverCell = async (selector: string) => {
+      const target = row.querySelector<HTMLElement>(selector)!;
+      expect(target).not.toBeNull();
+      fireEvent.pointerMove(target, { pointerType: 'mouse', clientX: 20, clientY: 20 });
+      await waitFor(() => expect(document.querySelector('.request-cell-tooltip')).not.toBeNull(), { timeout: 2000 });
+      const text = document.querySelector('.request-cell-tooltip')!.textContent ?? '';
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => expect(document.querySelector('.request-cell-tooltip')).toBeNull(), { timeout: 2000 });
+      return text;
+    };
+
+    const tokensText = await hoverCell('.req-tokens');
+    expect(tokensText).toContain('1,500');
+
+    const modelText = await hoverCell('.req-model-name');
+    expect(modelText).toContain('gpt-5-alias');
+    expect(modelText).toContain('gpt-5-upstream');
+    expect(modelText).toContain('gpt-5-served');
+
+    // Open the metered-cost tooltip and verify a background exchange-rate update
+    // refreshes the exact open popup node in place without closing or re-hovering.
+    const costCell = row.querySelector<HTMLElement>('.req-cost-meter')!;
+    fireEvent.pointerMove(costCell, { pointerType: 'mouse', clientX: 20, clientY: 20 });
+    await waitFor(() => expect(document.querySelector('.request-cell-tooltip')?.textContent).toContain('¥0.29'), { timeout: 2000 });
+    const openPopup = document.querySelector<HTMLElement>('.request-cell-tooltip')!;
+    act(() => {
+      client.setQueryData(EXCHANGE_RATES_QUERY_KEY, {
+        base_currency: 'USD',
+        source: 'frankfurter_v2',
+        refresh_interval_hours: 6,
+        rates: [{ currency: 'CNY', rate: 10.0, date: '2026-01-02' }],
+        updated_at_ms: 1_800_000_060_000,
+        attempted_at_ms: 1_800_000_060_000,
+        next_refresh_at_ms: 1_800_021_660_000,
+        last_error: '',
+      });
+    });
+    await waitFor(() => {
+      expect(openPopup.isConnected).toBe(true);
+      expect(openPopup.textContent).toContain('¥0.42');
+    }, { timeout: 2000 });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(document.querySelector('.request-cell-tooltip')).toBeNull(), { timeout: 2000 });
+
+    const cacheText = await hoverCell('.req-cache-pill');
+    expect(cacheText).toContain('400');
+
+    const tpsText = await hoverCell('.req-tps-val');
+    expect(tpsText).toContain('250.00 t/s');
+  });
+
+  it('recycles flat virtual list row DOM slots in visual order, cancels recycled arrival animations, and restarts measurement on tall slots', () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const observed: Element[] = [];
+    const unobserved: Element[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          callbacks.push(callback);
+        }
+        observe(target: Element) {
+          observed.push(target);
+        }
+        unobserve(target: Element) {
+          unobserved.push(target);
+        }
+        disconnect() {}
+      },
+    );
+
+    const startedAnimations: Array<{ target: HTMLElement; cancel: ReturnType<typeof vi.fn> }> = [];
+    const animateDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value(this: HTMLElement) {
+        const cancel = vi.fn();
+        startedAnimations.push({ target: this, cancel });
+        return { cancel, addEventListener: vi.fn() } as unknown as Animation;
+      },
+    });
+
+    try {
+      installTouchMatchMedia(false);
+      const events = makeSyntheticEvents(80);
+      let setHarnessItems: ((next: UsageEvent[]) => void) | undefined;
+      function RecycleHarness() {
+        const [items, setItems] = useState<UsageEvent[]>(events);
+        setHarnessItems = setItems;
+        return <StreamHarness items={items} />;
+      }
+      const { container } = renderWithOmc(<RecycleHarness />);
+      const list = container.querySelector<HTMLElement>('.request-list')!;
+      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 500 });
+      Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 5_760 });
+
+      const initialRows = [...container.querySelectorAll<HTMLElement>('.request-list-item')];
+      const initialSlotNodes = new Set(initialRows);
+      expect(initialSlotNodes.size).toBeGreaterThan(0);
+      const tailNode = container.querySelector<HTMLElement>('.request-list-tail')!;
+      expect(observed).toContain(tailNode);
+
+      // Measure the first slot at a non-default height (120px vs 72px default).
+      const tallSlot = initialRows[0]!;
+      act(() => {
+        for (const callback of callbacks) {
+          callback(
+            [{ target: tallSlot, contentRect: { width: 800, height: 120 } } as unknown as ResizeObserverEntry],
+            {} as ResizeObserver,
+          );
+        }
+      });
+
+      // Prepending an arrival starts glide/fade animations without cancelling surviving records' slots.
+      const arrival: UsageEvent = { ...events[0], id: 81 };
+      act(() => {
+        setHarnessItems?.([arrival, ...events]);
+      });
+      expect(startedAnimations.length).toBeGreaterThan(0);
+      for (const entry of startedAnimations) {
+        expect(entry.cancel).not.toHaveBeenCalled();
+      }
+      observed.length = 0;
+      unobserved.length = 0;
+
+      // Scrolling deep down reuses existing slot DOM nodes, cancels the previous records' active
+      // arrival animations before paint, keeps visual descending ID order immediately for keyboard
+      // traversal, and restarts ResizeObserver on the recycled tall slot.
+      list.scrollTop = 2_880;
+      fireEvent.scroll(list);
+      const midSlotNodes = [...container.querySelectorAll<HTMLElement>('.request-list-item')];
+      const midSlotSet = new Set(midSlotNodes);
+      const reusedCount = midSlotNodes.filter((node) => initialSlotNodes.has(node)).length;
+      expect(reusedCount).toBe(initialSlotNodes.size);
+      expect(screen.queryByText('row-81')).toBeNull();
+      const midIds = screen.getAllByTestId('virtual-req-row').map((el) => Number(el.textContent?.replace('row-', '')));
+      for (let i = 1; i < midIds.length; i += 1) {
+        expect(midIds[i]).toBe(midIds[i - 1] - 1);
+      }
+      const recycledAnimated = startedAnimations.filter((entry) => midSlotSet.has(entry.target));
+      expect(recycledAnimated.length).toBeGreaterThan(0);
+      for (const entry of recycledAnimated) {
+        expect(entry.cancel).toHaveBeenCalledTimes(1);
+      }
+      expect(unobserved).toContain(tallSlot);
+      expect(observed).toContain(tallSlot);
+
+      // Returning to the top restores row-81 at index 0.
+      list.scrollTop = 0;
+      fireEvent.scroll(list);
+      expect(screen.getAllByTestId('virtual-req-row')[0].textContent).toBe('row-81');
+    } finally {
+      if (animateDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'animate', animateDescriptor);
+      } else {
+        delete (HTMLElement.prototype as { animate?: unknown }).animate;
+      }
     }
   });
 });

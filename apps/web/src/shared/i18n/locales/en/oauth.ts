@@ -9,6 +9,7 @@ export default {
   "recovery.detail_verified": "Automatic refresh has succeeded; nothing to do.",
   "recovery.detail_awaiting": "Renewal is confirmed after the first successful automatic refresh.",
   "recovery.detail_retry": "The last automatic refresh failed; CPA will retry.",
+  "recovery.detail_disabled": "Automatic renewal is paused while this credential is disabled.",
   "recovery.detail_unknown": "No automatic refresh has been observed yet.",
   "recovery.refresh_outcome_unknown_hint": "The refresh result is unresolved; sign in again with this credential’s original account to obtain a new grant.",
   "recovery.antigravity_terminal_oauth_grant_hint": "The Antigravity OAuth grant is no longer valid; sign in again with this credential’s original account.",
@@ -33,6 +34,7 @@ export default {
   "recovery.retry_scheduled": "Retry scheduled",
   "recovery.awaiting_first_renewal": "Awaiting first automatic renewal",
   "recovery.renewal_verified": "Automatic renewal verified",
+  "recovery.disabled": "Disabled",
   "recovery.quota_blocked": "Quota blocked",
   "recovery.quota_blocked_hint": "CPA is waiting for quota to recover; renewal resumes automatically once it does.",
   "recovery.sign_in_hint": "Automatic renewal was rejected. Sign in to the same account on this instance even if quota is still readable.",
@@ -185,6 +187,6 @@ export default {
   'oauth.status_success_badge': 'Authorization succeeded! Credentials stored in CPA',
   'oauth.status_error_badge': 'Authorization failed: {msg}',
   'oauth.status_unread': 'Status read failed; retrying: {msg}',
-  'oauth.view_auth_files': 'Go to OAuth management',
+  'oauth.view_auth_files': 'Go to OAuth Management',
   'oauth.login_another': 'Sign in another account',
 } satisfies Translation<typeof source>;

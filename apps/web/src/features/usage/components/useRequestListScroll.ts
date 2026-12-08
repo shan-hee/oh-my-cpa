@@ -143,12 +143,15 @@ export function useRequestListScroll({
     }
   }, []);
 
+  const syncTopWheelListenerRef = React.useRef<((scrollTop: number) => void) | null>(null);
+
   const handleScroll = React.useCallback(
     (e: React.UIEvent<HTMLElement>) => {
       const target = e.currentTarget;
       const { scrollTop } = target;
       const previousScrollTop = lastScrollTopRef.current;
       lastScrollTopRef.current = scrollTop;
+      syncTopWheelListenerRef.current?.(scrollTop);
 
       scrolledDown.set(scrollTop > 60);
 
@@ -170,15 +173,12 @@ export function useRequestListScroll({
       // Collapse into fullscreen on downward scroll across both desktop and mobile once the
       // list has enough scrollable runway beyond the expanded header tail that folding never
       // clamps the active scroll offset back toward zero.
-      const rawHeaderSpace = Number(pageRef.current?.dataset.headerSpace);
-      const headerSpace = Number.isFinite(rawHeaderSpace) && rawHeaderSpace > 0 ? rawHeaderSpace : 0;
-      if (
-        !collapse.get()
-        && scrollTop > 50
-        && scrollTop > previousScrollTop
-        && target.scrollHeight - target.clientHeight > headerSpace + AUTO_COLLAPSE_MIN_OVERFLOW_PX
-      ) {
-        collapse.set(true);
+      if (!collapse.get() && scrollTop > 50 && scrollTop > previousScrollTop) {
+        const rawHeaderSpace = Number(pageRef.current?.dataset.headerSpace);
+        const headerSpace = Number.isFinite(rawHeaderSpace) && rawHeaderSpace > 0 ? rawHeaderSpace : 0;
+        if (target.scrollHeight - target.clientHeight > headerSpace + AUTO_COLLAPSE_MIN_OVERFLOW_PX) {
+          collapse.set(true);
+        }
       }
     },
     [collapse, endReturnToTop, releaseHold, scrolledDown],
@@ -282,13 +282,32 @@ export function useRequestListScroll({
       }
     };
 
-    area.addEventListener('wheel', onWheel, { passive: false });
+    // Only attach the non-passive wheel listener near the top edge (where header fold/unfold
+    // can intercept the gesture). Detaching it while scrolled down lets Chromium keep wheel
+    // scrolling off the main thread for the rest of the list.
+    const TOP_EDGE_WHEEL_PX = 16;
+    let isWheelAttached = false;
+    const syncTopWheelListener = (scrollTop: number) => {
+      const shouldAttach = scrollTop <= TOP_EDGE_WHEEL_PX;
+      if (shouldAttach === isWheelAttached) return;
+      isWheelAttached = shouldAttach;
+      if (shouldAttach) {
+        area.addEventListener('wheel', onWheel, { passive: false });
+      } else {
+        area.removeEventListener('wheel', onWheel);
+        upwardPull = 0;
+      }
+    };
+    syncTopWheelListenerRef.current = syncTopWheelListener;
+    syncTopWheelListener(lastScrollTopRef.current);
+
     area.addEventListener('touchstart', onTouchStart, { passive: true });
     area.addEventListener('touchmove', onTouchMove, { passive: true });
     area.addEventListener('touchend', resetTouch, { passive: true });
     area.addEventListener('touchcancel', resetTouch, { passive: true });
     return () => {
-      area.removeEventListener('wheel', onWheel);
+      syncTopWheelListenerRef.current = null;
+      if (isWheelAttached) area.removeEventListener('wheel', onWheel);
       area.removeEventListener('touchstart', onTouchStart);
       area.removeEventListener('touchmove', onTouchMove);
       area.removeEventListener('touchend', resetTouch);
@@ -301,6 +320,7 @@ export function useRequestListScroll({
     scrollAnimationRef.current = null;
     listRef.current?.scrollTo({ top: 0 });
     lastScrollTopRef.current = 0;
+    syncTopWheelListenerRef.current?.(0);
   }, []);
 
   const handleBackToTop = React.useCallback(() => {
@@ -323,6 +343,7 @@ export function useRequestListScroll({
         onComplete: () => {
           listRef.current?.scrollTo({ top: 0 });
           lastScrollTopRef.current = 0;
+          syncTopWheelListenerRef.current?.(0);
         },
       },
     );

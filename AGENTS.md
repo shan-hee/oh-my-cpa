@@ -121,11 +121,50 @@ To keep local feedback and CI fast, follow the 3-tier testing pyramid in [Testin
 - `pnpm verify`: Runs `test:fast`, `test:components`, and `verify:build` (`type-check`, `build`, `check:bundle`).
 - Agents commit or push only when explicitly asked by the user.
 
+## Pull request & release notes contract
+
+GitHub Releases append native generated notes (`gh release create --generate-notes`) below the Docker and native delivery header using `.github/release.yml`. Every PR authored by an agent or contributor must obey this contract so release notes stay high-signal and accurately categorized:
+
+- **PR title format & length**:
+  - Must follow Conventional Commits: `<type>(<scope>): <summary>` (or `<type>: <summary>` for repository-wide changes; optional `!` before `:` for breaking changes).
+  - **Hard limit: ≤ 72 characters** for the entire PR title (including type and scope).
+  - **End-user readable**: Write the summary in concise, imperative English describing the user-visible capability, performance gain, or bug fixed. Never include internal debugging chatter, trial-and-error notes, temporary probe names, or bare issue numbers as the summary.
+  - Use established scopes (`web`, `quota`, `config`, `usage`, `dashboard`, `oauth`, `pricing`, `api-connections`, `providers`, `trends`, `ranking`, `insights`, `agent`, `api`, `sqlite`, `site`, `demo`, `docs`, `release`, `ci`, `repo`).
+  - `refactor:` PRs are included in release notes under **Other Changes**; if a refactor is purely internal with no user-visible or operational impact, attach `ignore-for-release` (and if it delivers a new feature or measurable runtime speedup, prefer `feat:` or `perf:`). Conversely, if a `perf` or `fix` change only affects CI, tests, or non-shipping tooling, use `ci:` / `test:` or attach `ignore-for-release`.
+- **Label mapping & release-notes routing** (mirrors `.github/release.yml` and `.github/workflows/pr-labeler.yml`):
+
+| PR title prefix | GitHub label | Release notes section |
+| --- | --- | --- |
+| `feat:` | `feat` | Highlights & New Features (also accepts `enhancement`) |
+| `perf:` | `perf` | Highlights & New Features |
+| `fix:` | `fix` | Bug Fixes (also accepts `bug`) |
+| `refactor:` | `refactor` | Other Changes (`*`) |
+| `revert:` / `Revert "..."` | *(none)* | Other Changes (`*`) |
+| `chore:`, `build:`, `style:` | `chore` | Excluded |
+| `docs:` | `docs` | Excluded (also excludes `documentation`) |
+| `test:` | `test` | Excluded |
+| `ci:` | `ci` | Excluded |
+| *(any prefix)* + `ignore-for-release` | `ignore-for-release` | Excluded (overrides all categories) |
+
+- **When to add `ignore-for-release`**:
+  - Purely internal `refactor:` PRs with no user-visible or operational impact.
+  - Follow-up fixes for an unreleased feature introduced since the previous release tag.
+  - Internal CI, test-harness, or developer-tooling changes titled `perf:` or `fix:` that do not affect the shipped binary, container image, or console.
+  - Reverts of internal or unreleased changes.
+  - Routine `chore(release): prepare vX.Y.Z` and automated `chore(docs): refresh README screenshots` PRs are already excluded by the `chore` label.
+- **Explicit labeling on PR creation (do not rely solely on CI)**:
+  - Always pass `--label <type>` explicitly when running `gh pr create` (plus `--label ignore-for-release` when excluding, and `--label full-ci` when full CI is required):
+    ```bash
+    gh pr create --title "feat(quota): update OAuth quota from response headers" --label feat --body "..."
+    ```
+  - Setting labels at creation time categorizes the PR immediately rather than relying solely on CI fallback. Note that `gh pr create` applies `--label` in a second API request after the PR exists, which can emit a `labeled` event that cancels the initial `opened` CI run.
+  - `.github/workflows/pr-labeler.yml` acts as the automated guardrail on `opened`, `edited`, and `reopened`: it ensures the matching type label is present, removes stale managed type labels when a PR title prefix changes, warns on unrecognized prefixes or titles over 72 characters, and leaves orthogonal labels (`ignore-for-release`, `full-ci`, `bug`, `enhancement`, etc.) untouched. If you change a PR title's type, update its label immediately as well.
+
 ## Code style & documentation hygiene
 
 - Write all technical documentation (`AGENTS.md`, `CONTRIBUTING.md`, English guides under `docs/`) and code comments in English. Only `README.zh-CN.md`, `docs/zh/**`, and `apps/web/src/shared/i18n/locales/zh*` use Chinese.
 - Corners use the five-step scale (`--radius-xs|sm|md|lg|xl`, `RADIUS` in TypeScript) by role, never a literal length, and nested shapes stay concentric (inner = outer − gap); see [Design](docs/dev/design.md#corners).
-- Text sits on the six-step type scale by role (`--text-caption|body|title|heading|figure|display`, `TEXT` in TypeScript) at weight 400, 500 or 600, and takes one of two roles: `--font-mono` for every data value (numbers, times, model ids, keys, ids, paths, URLs, code), `--font-ui` for labels, prose, controls and translated sentences; see [Design](docs/dev/design.md#typography).
+- Text sits on the six-step type scale by role (`--text-caption|body|title|heading|figure|display`, `TEXT` in TypeScript) at weight 400, 500 or 600, and takes one of two roles: `--font-ui` (with `font-variant-numeric: tabular-nums` whenever digits must align) for all labels, prose, controls, KPI figures, counts, prices, metrics, chart ticks, dates and durations; `--font-mono` strictly for code and machine-parsed identifiers (model ids, keys/masks, request/session ids, hashes, paths, URLs, config keys, headers, raw logs); see [Design](docs/dev/design.md#typography).
 - Edges are shadows, not borders: a surface takes `--shadow-edge|raised|float|overlay`, a control `--shadow-control`, a field or track `--shadow-well`, and a state recolours the ring. Ring strength is solved per palette (`EDGE_STEPS`), so never hand-tune one surface's shadow; see [Design](docs/dev/design.md#edges-and-elevation).
 - A selected thing is picked up and lit (`--shadow-selected` + `--select-surface`, `--select-transition`), never outlined; the accent ring is for keyboard focus alone. Buttons follow the variant table (primary once per view, `active` for a pressed toggle, `ghost` for row and inline actions, icon-only tools as `ToolButton`); see [Design](docs/dev/design.md#buttons).
 - A control is one height on every pointer (32px, `sm` 28px; touch widens the hit area, never the control), tags share one geometry, and a state never moves what is already on screen (docked `SelectionBar`, shrinking search, tooltip over notice); see [Design](docs/dev/design.md#composition-and-shared-controls).
@@ -135,6 +174,6 @@ To keep local feedback and CI fast, follow the 3-tier testing pyramid in [Testin
 - A tooltip is a last resort: it names an icon-only control, explains a disabled one, completes truncated text, or reads an exact value or a data mark. It never repeats visible text or explains how to click. More than one fact is a `TipCard` (heading, label/value rows, notes) rendered by `TooltipReadout`, never a joined string; see [Design](docs/dev/design.md#tooltips).
 - Read only declared tokens (no `var(--x, fallback)` for a token that does not exist), keep `--meta` for quiet prose rather than anything pressable, key motion on `data-reduced-motion` rather than `prefers-reduced-motion`, and use 900px for shell-shaped rules and 640px only for phone content; see [Design](docs/dev/design.md#small-screens-keyboard-and-touch).
 - Keep external contract spellings (`JSON`, `SQL`, CPA YAML fields) exact. Use `is`/`has`/`can`/`should` prefixes for booleans and kebab-case CSS module classes via `styles['class-name']`.
-- User-visible copy belongs in every registered locale catalog under `apps/web/src/shared/i18n/locales/` (see `apps/web/src/shared/i18n/language.ts`).
+- User-visible copy belongs in every registered locale catalog under `apps/web/src/shared/i18n/locales/` (see `apps/web/src/shared/i18n/language.ts`). Follow the casing and voice contract in `apps/web/src/shared/i18n/STYLE.md`: `en` and `ms` use Title Case for navigation entries (`nav.*`), page titles, and references to named console pages, and sentence case for ordinary labels, buttons, section headings, and prose (`pnpm check-i18n` enforces nav/page-title casing and parity).
 - **No defensive copy or condition enumeration**: When authoring UI subtitles, descriptions, and hints, never write defensive disclaimers (e.g. "不是xxx", "并非xxx"), fallback/empty-state condition enumeration (e.g. "为空时xxx，为xx时xxx", "0 表示xxx", "留空则xxx"), or operational commands (e.g. "修改后需重启"). State capabilities directly in a single calm sentence; let placeholders, units, and control defaults communicate fallback behavior. If a control is self-explanatory (ports, paths, URLs with placeholders, standard switches), omit the subtitle entirely.
 - Prefer self-documenting code, types, tests, and adjacent comments over standalone prose. Update `docs/` only when an architectural boundary, operator procedure, or public contract actually changes. Never append migration numbers, internal function names, or historical change logs to operational docs.

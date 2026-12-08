@@ -128,10 +128,15 @@ export async function checkCatalogs(): Promise<{ problems: Problem[]; report: st
 
   // The source catalog: ids are unique across its files.
   const sourceDomains = domainFiles(SOURCE_LANG);
+  const sourceDomainSet = new Set(sourceDomains);
   const owners = new Map<string, string>();
   const source: Messages = {};
-  for (const file of sourceDomains) {
-    const messages = await loadModule(path.join(LOCALES, SOURCE_LANG, file));
+  const sourceOrderByFile = new Map<string, string[]>();
+  const sourceModules = await Promise.all(
+    sourceDomains.map(async (file) => [file, await loadModule(path.join(LOCALES, SOURCE_LANG, file))] as const),
+  );
+  for (const [file, messages] of sourceModules) {
+    sourceOrderByFile.set(file, Object.keys(messages));
     for (const [key, value] of Object.entries(messages)) {
       const owner = owners.get(key);
       if (owner) fail('duplicate', `"${key}" is defined in both ${owner} and ${file}`);
@@ -142,29 +147,38 @@ export async function checkCatalogs(): Promise<{ problems: Problem[]; report: st
 
   // Every language, against the source.
   const catalogs = new Map<string, Messages>();
-  for (const lang of registered) {
-    // A registered language with no directory is already a registry problem; reading the missing
-    // directory would throw instead of reporting it.
-    if (!directories.includes(lang)) continue;
-    const files = domainFiles(lang);
-    for (const file of sourceDomains) if (!files.includes(file)) fail('structure', `locales/${lang}/ has no ${file}`);
-    for (const file of files) if (!sourceDomains.includes(file)) fail('structure', `locales/${lang}/${file} has no source file in locales/${SOURCE_LANG}/`);
-    const index = fs.readFileSync(path.join(LOCALES, lang, 'index.ts'), 'utf8');
-    for (const file of files) {
-      if (!index.includes(`from './${file.replace(/\.ts$/, '')}'`)) fail('structure', `locales/${lang}/index.ts does not import ${file}`);
-    }
-    // Files are kept in the source's order, so a reviewer can read two languages side by side.
-    for (const file of files.filter((name) => sourceDomains.includes(name))) {
-      const sourceOrder = Object.keys(await loadModule(path.join(LOCALES, SOURCE_LANG, file)));
-      const order = Object.keys(await loadModule(path.join(LOCALES, lang, file)));
-      const misplaced = order.findIndex((key, index) => key !== sourceOrder[index]);
-      if (misplaced >= 0 && order.length === sourceOrder.length) {
-        fail('order', `locales/${lang}/${file}: "${order[misplaced]}" is out of order; the source has "${sourceOrder[misplaced]}" there`);
+  catalogs.set(SOURCE_LANG, source);
+  await Promise.all(
+    registered.map(async (lang) => {
+      // A registered language with no directory is already a registry problem; reading the missing
+      // directory would throw instead of reporting it.
+      if (!directories.includes(lang)) return;
+      const files = domainFiles(lang);
+      for (const file of sourceDomains) if (!files.includes(file)) fail('structure', `locales/${lang}/ has no ${file}`);
+      for (const file of files) if (!sourceDomainSet.has(file)) fail('structure', `locales/${lang}/${file} has no source file in locales/${SOURCE_LANG}/`);
+      const index = fs.readFileSync(path.join(LOCALES, lang, 'index.ts'), 'utf8');
+      for (const file of files) {
+        if (!index.includes(`from './${file.replace(/\.ts$/, '')}'`)) fail('structure', `locales/${lang}/index.ts does not import ${file}`);
       }
-    }
-    const catalog = await loadModule(path.join(LOCALES, lang, 'index.ts'));
-    catalogs.set(lang, catalog);
-  }
+      if (lang === SOURCE_LANG) return;
+      // Files are kept in the source's order, so a reviewer can read two languages side by side.
+      const commonFiles = files.filter((name) => sourceDomainSet.has(name));
+      const loaded = await Promise.all(
+        commonFiles.map(async (file) => [file, await loadModule(path.join(LOCALES, lang, file))] as const),
+      );
+      const assembled: Messages = {};
+      for (const [file, messages] of loaded) {
+        const sourceOrder = sourceOrderByFile.get(file) ?? [];
+        const order = Object.keys(messages);
+        const misplaced = order.findIndex((key, idx) => key !== sourceOrder[idx]);
+        if (misplaced >= 0 && order.length === sourceOrder.length) {
+          fail('order', `locales/${lang}/${file}: "${order[misplaced]}" is out of order; the source has "${sourceOrder[misplaced]}" there`);
+        }
+        Object.assign(assembled, messages);
+      }
+      catalogs.set(lang, assembled);
+    }),
+  );
 
   for (const lang of registered) {
     const catalog = catalogs.get(lang);
@@ -203,7 +217,12 @@ export async function checkCatalogs(): Promise<{ problems: Problem[]; report: st
   }
 
   // Every id is referenced, by its literal or by a computed prefix such as `insights.metric.${...}`.
-  const code = sourceFiles(path.join(ROOT, 'apps', 'web', 'src')).map((file) => withoutComments(fs.readFileSync(file, 'utf8'))).join('\n');
+  const webRoot = path.join(ROOT, 'apps', 'web');
+  const strippedSources = sourceFiles(path.join(webRoot, 'src')).map((file) => ({
+    relative: path.relative(webRoot, file).split(path.sep).join('/'),
+    stripped: withoutComments(fs.readFileSync(file, 'utf8')),
+  }));
+  const code = strippedSources.map((entry) => entry.stripped).join('\n');
   const literals = new Set(code.match(/['"`][A-Za-z0-9_.-]+['"`]/g)?.map((literal) => literal.slice(1, -1)) ?? []);
   const prefixes = [
     ...[...code.matchAll(/`([a-z_]+\.[A-Za-z0-9_.-]*)\$\{/g)].map((match) => match[1]),
@@ -258,6 +277,30 @@ export async function checkCatalogs(): Promise<{ problems: Problem[]; report: st
     }
   }
 
+  // Capitalization contract (STYLE.md): navigation entries and page titles use Title Case in `en`
+  // and `ms`, and dedicated page-title keys must agree with their sidebar `nav.*` entry across
+  // every locale so the sidebar, breadcrumb, and page heading never drift apart.
+  for (const lang of TITLE_CASE_LOCALES) {
+    const catalog = catalogs.get(lang);
+    if (!catalog) continue;
+    for (const [key, value] of Object.entries(catalog)) {
+      const isNavEntry = key.startsWith('nav.') && !TITLE_CASE_EXCLUDED_NAV.has(key);
+      if (!isNavEntry && !PAGE_TITLE_KEYS.has(key)) continue;
+      if (!isTitleCase(value)) {
+        fail('casing', `${lang}: "${key}" = "${value}" must use Title Case (see apps/web/src/shared/i18n/STYLE.md)`);
+      }
+    }
+  }
+  for (const [lang, catalog] of catalogs.entries()) {
+    for (const [navKey, pageTitleKey] of NAV_PAGE_TITLE_PARITY) {
+      const navValue = catalog[navKey];
+      const pageValue = catalog[pageTitleKey];
+      if (navValue && pageValue && navValue !== pageValue) {
+        fail('casing', `${lang}: "${pageTitleKey}" ("${pageValue}") must match "${navKey}" ("${navValue}")`);
+      }
+    }
+  }
+
   // Copy that never reached the catalogs. A Chinese caption in a component reads as Chinese to
   // every reader, whatever language they chose, which is the one failure the catalog checks cannot
   // see. Files that name their language or a font in Chinese are listed here rather than exempted
@@ -275,10 +318,10 @@ export async function checkCatalogs(): Promise<{ problems: Problem[]; report: st
     'src/features/quota/quotaWindowNaming.ts',
     'src/features/demo/recordingTemplate.ts',
   ]);
-  for (const file of sourceFiles(path.join(ROOT, 'apps', 'web', 'src'))) {
-    const relative = path.relative(path.join(ROOT, 'apps', 'web'), file).split(path.sep).join('/');
+  for (const { relative, stripped } of strippedSources) {
     if (ALLOWED_COPY.has(relative)) continue;
-    const lines = withoutComments(fs.readFileSync(file, 'utf8')).split('\n');
+    if (!CJK.test(stripped)) continue;
+    const lines = stripped.split('\n');
     for (const [index, line] of lines.entries()) {
       if (CJK.test(line)) fail('hardcoded', `${relative}:${index + 1} holds Chinese text outside the catalogs`);
     }
@@ -298,6 +341,56 @@ export async function checkCatalogs(): Promise<{ problems: Problem[]; report: st
 }
 
 const CAPABILITY_PREFIX = 'agent.capability.';
+
+const TITLE_CASE_LOCALES = ['en', 'ms'] as const;
+const TITLE_CASE_EXCLUDED_NAV = new Set(['nav.update_available']);
+const PAGE_TITLE_KEYS = new Set([
+  'pro.connections_title',
+  'keys.title',
+  'orch.title',
+  'ranking.title',
+  'pricing.title',
+  'omc.title',
+  'sys.title',
+]);
+// Dedicated page-title keys that must match their sidebar `nav.*` entry in every locale.
+// (`nav.ranking` vs `ranking.title` is intentionally excluded: the sidebar uses the short label
+// "Ranking" / "排行" while the page heading uses "Community Ranking" / "社区排行".)
+const NAV_PAGE_TITLE_PARITY: ReadonlyArray<readonly [string, string]> = [
+  ['nav.api_connections', 'pro.connections_title'],
+  ['nav.api_keys', 'keys.title'],
+  ['nav.routing', 'orch.title'],
+  ['nav.pricing', 'pricing.title'],
+  ['nav.omc_settings', 'omc.title'],
+  ['nav.system', 'sys.title'],
+];
+const TITLE_CASE_MINOR_WORDS = new Set([
+  'a', 'an', 'and', 'as', 'at', 'by', 'for', 'from', 'in', 'of', 'on', 'or', 'the', 'to', 'via', 'with',
+  'atau', 'dan', 'dari', 'dengan', 'di', 'ke', 'pada', 'untuk', 'yang',
+]);
+const CANONICAL_TITLE_TOKENS: Readonly<Record<string, string>> = {
+  api: 'API',
+  cpa: 'CPA',
+  github: 'GitHub',
+  oauth: 'OAuth',
+  omc: 'OMC',
+};
+
+function isTitleCase(value: string): boolean {
+  const tokens = value
+    .replace(/\{[^}]*\}/g, '')
+    .split(/[\s/]+/)
+    .map((token) => token.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''))
+    .filter(Boolean);
+  return tokens.every((token, index) => {
+    if (!/^[A-Za-z]/.test(token)) return true;
+    const lower = token.toLowerCase();
+    const canonical = CANONICAL_TITLE_TOKENS[lower];
+    if (canonical) return token === canonical;
+    if (index > 0 && TITLE_CASE_MINOR_WORDS.has(lower)) return token === lower;
+    return /^[A-Z]/.test(token);
+  });
+}
 
 /**
  * Characters whose Simplified and Traditional forms are never interchangeable, paired in both

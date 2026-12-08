@@ -303,7 +303,7 @@ export function ApiConnectionTable({
                   <InlineNameEditor
                     initial={record.name}
                     label={`${t('pro.field_name')}: ${record.name}`}
-                    placeholder={record.upstream_name || t('pro.field_name_ph')}
+                    placeholder={record.upstream_name || t(matchProviderFamily(record.family, record.protocol)?.namePlaceholderKey ?? 'pro.field_name_ph')}
                     onCommit={async (next) => {
                       const isSaved = await onRename(record, next);
                       if (isSaved) setRenamingID(null);
@@ -313,7 +313,7 @@ export function ApiConnectionTable({
                     data-testid="api-connection-name-input"
                   />
                 ) : (
-                  <span className={styles['api-connection-name-label']} data-tip={record.name} data-tip-overflow="">
+                  <span className={cn(styles['api-connection-name-label'], 'glyph-label is-clipped')} data-tip={record.name} data-tip-overflow="">
                     {website ? (
                       // The name is the link when a website is known: the operator's own label is what
                       // they look for on the row, so making it the target avoids a column for one URL.
@@ -361,7 +361,7 @@ export function ApiConnectionTable({
                 >
                   <Tooltip title={t('pro.field_prefix')}>
                     <span className={styles['prefix-chip']} aria-label={`${t('pro.field_prefix')}: ${record.prefix}`}>
-                      {record.prefix}
+                      <span className={cn(styles['prefix-chip-text'], 'glyph-label is-clipped')}>{record.prefix}</span>
                     </span>
                   </Tooltip>
                 </ApiConnectionTagPresence>
@@ -377,7 +377,7 @@ export function ApiConnectionTable({
     {
       title: t('pro.col_protocol'),
       key: 'protocol',
-      // The widest family tag, "Anthropic (Messages)".
+      // The widest short family tag, "Chat Completions".
       width: columnWidth('protocol'),
       render: (_, record) => {
         const meta = matchProviderFamily(record.family, record.protocol);
@@ -407,9 +407,9 @@ export function ApiConnectionTable({
             <Tag
               className={`${styles['protocol-tag']} ${styles['protocol-tag-branded']}`}
               style={{ '--family-color': meta.color } as React.CSSProperties}
+              icon={<LobeIcon iconId={meta.iconId} size={13} variant="mono" style={{ color: 'var(--family-color)' }} />}
             >
-              <LobeIcon iconId={meta.iconId} size={13} variant="mono" style={{ color: 'var(--family-color)' }} />
-              <span>{t(meta.labelKey)}</span>
+              {t(meta.shortLabelKey ?? meta.labelKey)}
             </Tag>
             {websocketTag}
           </div>
@@ -599,13 +599,13 @@ export function ApiConnectionTable({
             descriptionId={priceDescriptionId}
           />
           <ApiConnectionTagPresence isVisible={Boolean(record.prefix)} revision={tagMotionRevision(record.id)}>
-            <span className={styles['prefix-chip']}>{record.prefix}</span>
+            <span className={styles['prefix-chip']}><span className={cn(styles['prefix-chip-text'], 'glyph-label is-clipped')}>{record.prefix}</span></span>
           </ApiConnectionTagPresence>
         </span>
         <span className={styles['phone-card-route']}>
           <span className={styles['phone-card-family']}>
             {family && <LobeIcon iconId={family.iconId} size={12} variant="mono" />}
-            <span>{family ? t(family.labelKey) : record.protocol || record.family || t('pro.none_text')}</span>
+            <span className="glyph-label">{family ? t(family.shortLabelKey ?? family.labelKey) : record.protocol || record.family || t('pro.none_text')}</span>
           </span>
           {host && <span className={styles['phone-card-host']}>{host}</span>}
           {record.behavior?.websockets && <span>{t('pro.websockets_tag')}</span>}
@@ -651,7 +651,7 @@ export function ApiConnectionTable({
             <InlineNameEditor
               initial={record.name}
               label={`${t('pro.field_name')}: ${record.name}`}
-              placeholder={record.upstream_name || t('pro.field_name_ph')}
+              placeholder={record.upstream_name || t(family?.namePlaceholderKey ?? 'pro.field_name_ph')}
               onCommit={async (next) => {
                 const isSaved = await onRename(record, next);
                 if (isSaved) setRenamingID(null);

@@ -7,6 +7,7 @@ import (
 )
 
 func TestParseAutoRefreshSettingsIsStrict(t *testing.T) {
+	t.Parallel()
 	valid := map[string]AutoRefreshSettings{
 		`{"interval_minutes":0,"refresh_on_reset":true}`:     {IntervalMinutes: 0, IsRefreshOnResetEnabled: true},
 		`{"interval_minutes":30,"refresh_on_reset":false}`:   {IntervalMinutes: 30, IsRefreshOnResetEnabled: false},
@@ -39,6 +40,7 @@ func TestParseAutoRefreshSettingsIsStrict(t *testing.T) {
 }
 
 func TestResolveAutoRefreshSettingsFallsBackToDefaults(t *testing.T) {
+	t.Parallel()
 	defaults := DefaultAutoRefreshSettings()
 	if defaults.IntervalMinutes != 360 || !defaults.IsRefreshOnResetEnabled {
 		t.Fatalf("defaults = %+v, want a six-hour schedule and reset-driven reads on", defaults)
@@ -75,6 +77,7 @@ func TestResolveAutoRefreshSettingsFallsBackToDefaults(t *testing.T) {
 }
 
 func TestAutoRefreshTrigger(t *testing.T) {
+	t.Parallel()
 	const nowMS = int64(10_000_000_000)
 	minute := time.Minute.Milliseconds()
 	resetOnly := AutoRefreshSettings{IsRefreshOnResetEnabled: true}
@@ -251,6 +254,24 @@ func TestAutoRefreshTrigger(t *testing.T) {
 			c.DirtyAtMS = nowMS - 10_000
 			return c
 		}(), AutoRefreshTriggerNone},
+		{"partial weekly header after 5h reset keeps carried 5h reset due", resetOnly, AutoRefreshCandidate{
+			Provider:         "codex",
+			IsSupported:      true,
+			LastObservedAtMS: nowMS - 10_000, // weekly-only header arrived after 5h reset + grace
+			WindowResets: []WindowReset{
+				{ResetAtMS: nowMS - 2*minute, ObservedAtMS: nowMS - 10*minute}, // carried pre-reset 5h
+				{ResetAtMS: nowMS + 6*24*60*minute, ObservedAtMS: nowMS - 10_000},
+			},
+		}, AutoRefreshTriggerReset},
+		{"header observing new 5h cycle satisfies reset trigger", resetOnly, AutoRefreshCandidate{
+			Provider:         "codex",
+			IsSupported:      true,
+			LastObservedAtMS: nowMS - 10_000,
+			WindowResets: []WindowReset{
+				{ResetAtMS: nowMS + 5*60*minute, ObservedAtMS: nowMS - 10_000},
+				{ResetAtMS: nowMS + 6*24*60*minute, ObservedAtMS: nowMS - 10_000},
+			},
+		}, AutoRefreshTriggerNone},
 	}
 	for _, tc := range cases {
 		if got := AutoRefreshTrigger(tc.settings, tc.candidate, nowMS); got != tc.want {
@@ -260,6 +281,7 @@ func TestAutoRefreshTrigger(t *testing.T) {
 }
 
 func TestWindowResetTimesSkipsUnstatedResets(t *testing.T) {
+	t.Parallel()
 	reset := int64(42)
 	zero := int64(0)
 	got := WindowResetTimes([]QuotaWindow{{ID: "a", ResetAtMS: &reset}, {ID: "b"}, {ID: "c", ResetAtMS: &zero}})

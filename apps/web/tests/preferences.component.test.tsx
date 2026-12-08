@@ -399,9 +399,9 @@ describe('console motion preference', () => {
     });
     mount(<AutoRefreshSettings />);
     expect(await screen.findByText('OMC & CPA version check')).toBeTruthy();
-    expect(screen.getByText('Plugin store update check')).toBeTruthy();
+    expect(screen.getByText('Plugin Store update check')).toBeTruthy();
     expect(screen.getByText('Scheduled quota refresh')).toBeTruthy();
-    expect(screen.getByText('Model pricing auto-sync')).toBeTruthy();
+    expect(screen.getByText('Model Pricing auto-sync')).toBeTruthy();
     expect(screen.getByText('Exchange rate auto-refresh')).toBeTruthy();
 
     // Recovery notice appears when the schedule query fails and clears on retry.

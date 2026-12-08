@@ -1008,7 +1008,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: var(--font-mono);
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
   color: var(--meta);
@@ -1257,6 +1256,10 @@
   font-size: var(--text-caption);
 }
 
+.picker-head > span {
+  text-box: trim-both cap alphabetic;
+}
+
 .picker-head :global([data-slot='button']) {
   flex-shrink: 0;
   width: 24px;
@@ -1266,7 +1269,6 @@
 
 .picker-count {
   color: var(--meta);
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1759,6 +1761,10 @@
 .example :global(.omc-icon) {
   flex-shrink: 0;
   color: var(--muted);
+}
+
+.example > span:not(:global(.omc-icon)) {
+  text-box: trim-both cap alphabetic;
 }
 
 .example:hover {

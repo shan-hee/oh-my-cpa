@@ -7,6 +7,7 @@ import type {
   ConfigSourceResponse,
 } from '../../shared/types/configManagement';
 import { clearCustomIconAssignments, type CustomIcon } from '../../shared/types/customIcons';
+import { registerTestResetter } from '../../shared/utils/testReset';
 import type {
   ArchivedCredentialItem,
   ArchivedProviderItem,
@@ -269,6 +270,26 @@ const siwcSessions = new Map<string, DemoSiwcSessionState>();
 const listeners = new Set<() => void>();
 let storageListenerAttached = false;
 
+const onSandboxStorageEvent = (event: StorageEvent) => {
+  if (event.key === DEMO_SANDBOX_STORAGE_KEY) {
+    memoryState = null;
+    notifyListeners();
+  }
+};
+
+registerTestResetter(() => {
+  memoryState = null;
+  baselineCache.clear();
+  baselineCacheGeneration = 0;
+  oauthSessions.clear();
+  siwcSessions.clear();
+  listeners.clear();
+  if (storageListenerAttached && typeof window !== 'undefined') {
+    window.removeEventListener('storage', onSandboxStorageEvent);
+  }
+  storageListenerAttached = false;
+});
+
 function hasLocalStorage(): boolean {
   try {
     return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
@@ -282,12 +303,7 @@ function loadState(): DemoSandboxState {
   if (hasLocalStorage()) {
     if (!storageListenerAttached) {
       storageListenerAttached = true;
-      window.addEventListener('storage', (event) => {
-        if (event.key === DEMO_SANDBOX_STORAGE_KEY) {
-          memoryState = null;
-          notifyListeners();
-        }
-      });
+      window.addEventListener('storage', onSandboxStorageEvent);
     }
     try {
       const raw = window.localStorage.getItem(DEMO_SANDBOX_STORAGE_KEY);
@@ -999,6 +1015,9 @@ function buildProviderFromPayload(
     const prev = entry.source_index !== undefined
       ? existing?.key_entries?.find((k) => k.index === entry.source_index)
       : existing?.key_entries?.[idx];
+    const retainedPrev = entry.source_index !== undefined
+      ? prev
+      : (!entry.api_key ? prev : undefined);
     const resolvedKey = !entry.api_key
       ? (prev?.api_key ?? '')
       : maskKeyText(entry.api_key) || '••••';
@@ -1007,8 +1026,16 @@ function buildProviderFromPayload(
       api_key: resolvedKey,
       proxy_url: entry.proxy_url,
       weight: entry.weight ?? 1,
-      connection_pool: entry.connection_pool ?? prev?.connection_pool ?? null,
-      effective_connection_pool: entry.connection_pool ?? prev?.effective_connection_pool ?? null,
+      connection_pool: entry.connection_pool ?? retainedPrev?.connection_pool ?? null,
+      effective_connection_pool: entry.connection_pool ?? retainedPrev?.effective_connection_pool ?? null,
+      ...(payload.family === 'codex'
+        ? {
+            disable_image_generation:
+              entry.disable_image_generation
+              ?? (existing?.family === 'codex' ? retainedPrev?.disable_image_generation : undefined)
+              ?? 'inherit',
+          }
+        : {}),
     };
   });
   const modelSource: SaveProviderModelItem[] = payload.model_entries ?? (payload.models ?? []).map((name) => ({ name }));
@@ -1061,7 +1088,12 @@ function buildProviderFromPayload(
           supports_error_rules: existing?.runtime_policy?.supports_error_rules ?? true,
         }
       : existing?.runtime_policy,
-    behavior: payload.behavior ?? existing?.behavior,
+    behavior: payload.behavior
+      ? {
+          ...(existing?.family === payload.family ? existing.behavior : undefined),
+          ...payload.behavior,
+        }
+      : (existing?.family === payload.family ? existing?.behavior : undefined),
   };
 }
 

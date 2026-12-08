@@ -13,10 +13,10 @@ import {
   BarChart3,
   Bell,
   BellOff,
+  Blocks,
   BookOpen,
   Bot,
   Box,
-  Boxes,
   Bug,
   Cable,
   ChartLine,
@@ -66,6 +66,7 @@ import {
   Link,
   List,
   ListChecks,
+  ListClock,
   ListTree,
   LoaderCircle,
   Lock,
@@ -114,6 +115,7 @@ import {
   Sun,
   Table2,
   Tag,
+  TestTubeDiagonal,
   TextCursorInput,
   TextQuote,
   Timer,
@@ -181,7 +183,7 @@ export const AudioOutlined = /*#__PURE__*/ createIcon(AudioLines, 'omc-icon-audi
 export const AuditOutlined = /*#__PURE__*/ createIcon(ScrollText, 'omc-icon-audit');
 export const BarChartOutlined = /*#__PURE__*/ createIcon(BarChart3, 'omc-icon-bar-chart');
 export const BookOpenOutlined = /*#__PURE__*/ createIcon(BookOpen, 'omc-icon-book-open');
-export const BlockOutlined = /*#__PURE__*/ createIcon(Boxes, 'omc-icon-block');
+export const BlockOutlined = /*#__PURE__*/ createIcon(Blocks, 'omc-icon-block');
 export const BoxOutlined = /*#__PURE__*/ createIcon(Box, 'omc-icon-box');
 export const BranchesOutlined = /*#__PURE__*/ createIcon(GitBranch, 'omc-icon-branches');
 export const BugOutlined = /*#__PURE__*/ createIcon(Bug, 'omc-icon-bug');
@@ -246,6 +248,7 @@ export const LayersOutlined = /*#__PURE__*/ createIcon(Layers, 'omc-icon-layers'
 export const LayoutOutlined = /*#__PURE__*/ createIcon(PanelRight, 'omc-icon-layout');
 export const LeftOutlined = /*#__PURE__*/ createIcon(ChevronLeft, 'omc-icon-left');
 export const LineChartOutlined = /*#__PURE__*/ createIcon(ChartLine, 'omc-icon-line-chart');
+export const ListClockOutlined = /*#__PURE__*/ createIcon(ListClock, 'omc-icon-list-clock');
 export const ListOutlined = /*#__PURE__*/ createIcon(List, 'omc-icon-list');
 export const LinkOutlined = /*#__PURE__*/ createIcon(Link, 'omc-icon-link');
 export const LoadingOutlined = (props: IconProps) => <SpinningLoader spin {...props} />;
@@ -300,6 +303,7 @@ export const UpgradeOutlined = /*#__PURE__*/ createIcon(CircleArrowUp, 'omc-icon
 export const SyncOutlined = /*#__PURE__*/ createIcon(RefreshCw, 'omc-icon-sync');
 export const TableOutlined = /*#__PURE__*/ createIcon(Table2, 'omc-icon-table');
 export const TagOutlined = /*#__PURE__*/ createIcon(Tag, 'omc-icon-tag');
+export const TestTubeDiagonalOutlined = /*#__PURE__*/ createIcon(TestTubeDiagonal, 'omc-icon-test-tube-diagonal');
 export const ThunderboltFilled = /*#__PURE__*/ createIcon(Zap, 'omc-icon-thunderbolt');
 export const ThunderboltOutlined = /*#__PURE__*/ createIcon(Zap, 'omc-icon-thunderbolt');
 export const UndoOutlined = /*#__PURE__*/ createIcon(Undo2, 'omc-icon-undo');

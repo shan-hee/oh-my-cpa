@@ -14,7 +14,7 @@ import {
 import { buildCredentialQuotaBoard, resolveCredentialQuotaStatusDetail } from '../../src/features/dashboard/components/credentialQuotaLogic.ts';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import type { ManagementAuthFile } from '../../src/shared/types/managementAuthFile.ts';
+import { MANAGEMENT_RENEWAL_STATES, type ManagementAuthFile } from '../../src/shared/types/managementAuthFile.ts';
 import type { QuotaItem } from '../../src/shared/types/quota.ts';
 import {
   evaluateQuotaWindows,
@@ -72,9 +72,16 @@ import { matchesStatusFilter } from '../../src/features/oauth/credentials/authFi
 import { healthBucketOf, healthCounts, matchesHealthLens, parseHealthLens, providerSummaries } from '../../src/features/oauth/fleetPresentation.ts';
 import { siwcBadgeState } from '../../src/features/oauth/credentials/siwcBadge.ts';
 import { makeT, type TFunc } from '../../src/shared/i18n/index.tsx';
-import { CATALOGS } from '../../src/shared/i18n/resources.ts';
 import { formatMessage } from '../../src/shared/i18n/format.ts';
 import { languageLocale } from '../../src/shared/i18n/language.ts';
+import quotaZh from '../../src/shared/i18n/locales/zh/quota.ts';
+import quotaEn from '../../src/shared/i18n/locales/en/quota.ts';
+import quotaZhHant from '../../src/shared/i18n/locales/zh-Hant/quota.ts';
+import quotaMs from '../../src/shared/i18n/locales/ms/quota.ts';
+import settingsZh from '../../src/shared/i18n/locales/zh/settings.ts';
+import settingsEn from '../../src/shared/i18n/locales/en/settings.ts';
+import settingsZhHant from '../../src/shared/i18n/locales/zh-Hant/settings.ts';
+import settingsMs from '../../src/shared/i18n/locales/ms/settings.ts';
 
 /** Stands in for the dictionary: the countdown assertions only need the arguments back. */
 const echoT: TFunc = (key, vars) => (vars ? `${key}:${Object.values(vars).join('/')}` : key);
@@ -747,9 +754,14 @@ test('Factory list keeps all six group windows and names monthly extras in the c
     'zh-Hant': ['5 小時 Standard', '每週 Standard', '每月 Standard', '5 小時 Core', '每週 Core', '每月 Core'],
     ms: ['Standard 5 jam', 'Standard Mingguan', 'Standard Bulanan', 'Core 5 jam', 'Core Mingguan', 'Core Bulanan'],
   };
+  const quotaCatalogs: Record<'zh' | 'en' | 'zh-Hant' | 'ms', Record<string, string>> = {
+    zh: { ...quotaZh, ...settingsZh },
+    en: { ...quotaEn, ...settingsEn },
+    'zh-Hant': { ...quotaZhHant, ...settingsZhHant },
+    ms: { ...quotaMs, ...settingsMs },
+  };
   for (const lang of ['zh', 'en', 'zh-Hant', 'ms'] as const) {
-    const entry = CATALOGS[lang];
-    const catalog = typeof entry === 'function' ? await entry() : entry;
+    const catalog = quotaCatalogs[lang];
     const t: TFunc = (key, vars) => formatMessage(catalog[key], vars, languageLocale(lang));
     assert.deepEqual(placed.map(({ line, cell }) => quotaReadingName(line, cell, t)), expected[lang], lang);
   }
@@ -939,6 +951,72 @@ test('explicit upstream account restrictions take precedence over disabled and s
     assert.equal(renewalTone(record.file), 'danger');
     assert.equal(renewalDetail(record.file), hint);
   }
+});
+
+test('CPA v8.1.16 disabled renewal_state preserves restriction precedence and handles non-restricted disabled credentials', () => {
+  assert.deepEqual(MANAGEMENT_RENEWAL_STATES, [
+    'sign_in_required',
+    'expired_sign_in_required',
+    'retry_scheduled',
+    'awaiting_first_renewal',
+    'renewal_verified',
+    'disabled',
+  ]);
+  const holdCredential = file({
+    provider: 'claude',
+    type: 'claude',
+    status: 'disabled',
+    disabled: true,
+    recovery_supported: true,
+    requires_sign_in: false,
+    renewal_state: 'disabled',
+    recovery_stage: 'loaded',
+    refresh_error: { code: 'account_on_hold', http_status: 400 },
+  });
+  const [holdRecord] = buildOAuthWorkspaceProjection([holdCredential], [], choices).records;
+  assert.deepEqual(credentialStatusOf(holdRecord, true, false), {
+    tone: 'danger', labelKey: 'recovery.account_restricted', canRefreshFix: false, needsReauth: false,
+  });
+  assert.equal(renewalKind(holdRecord.file), 'restricted');
+  assert.equal(renewalLabel(holdRecord.file), 'recovery.account_restricted');
+  assert.equal(renewalTone(holdRecord.file), 'danger');
+  assert.equal(renewalDetail(holdRecord.file), 'recovery.account_on_hold_hint');
+
+  const plainDisabled = file({
+    provider: 'codex',
+    type: 'codex',
+    status: 'disabled',
+    disabled: true,
+    recovery_supported: true,
+    requires_sign_in: false,
+    renewal_state: 'disabled',
+  });
+  const [plainRecord] = buildOAuthWorkspaceProjection([plainDisabled], [], choices).records;
+  assert.deepEqual(credentialStatusOf(plainRecord, true, false), {
+    tone: 'neutral', labelKey: 'af.disabled', canRefreshFix: false, needsReauth: false,
+  });
+  assert.equal(renewalKind(plainRecord.file), 'disabled');
+  assert.equal(renewalLabel(plainRecord.file), 'recovery.disabled');
+  assert.equal(renewalTone(plainRecord.file), 'neutral');
+  assert.equal(renewalDetail(plainRecord.file), 'recovery.detail_disabled');
+
+  const errorDisabled = file({
+    ...plainDisabled,
+    refresh_error: { code: 'terminal_unauthorized', http_status: 401 },
+  });
+  assert.equal(renewalKind(errorDisabled), 'disabled');
+  assert.equal(renewalLabel(errorDisabled), 'recovery.disabled');
+  assert.equal(renewalTone(errorDisabled), 'neutral');
+  assert.equal(renewalDetail(errorDisabled), 'recovery.terminal_unauthorized_hint');
+
+  const unmappedErrorDisabled = file({
+    ...plainDisabled,
+    refresh_error: { code: 'refresh_failed', http_status: 500 },
+  });
+  assert.equal(renewalKind(unmappedErrorDisabled), 'disabled');
+  assert.equal(renewalLabel(unmappedErrorDisabled), 'recovery.disabled');
+  assert.equal(renewalTone(unmappedErrorDisabled), 'neutral');
+  assert.equal(renewalDetail(unmappedErrorDisabled), 'recovery.detail_disabled');
 });
 
 test('an unresolved refresh has specific guidance without changing independent evidence', () => {

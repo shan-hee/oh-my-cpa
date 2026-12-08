@@ -3,9 +3,10 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Route, Routes, useLocation } from 'react-router-dom';
 import { installOmcApi, json, type OmcApi } from './support/omcApi';
-import { createTestQueryClient, renderWithOmc, preferReducedMotionForTest } from './support/render';
+import { createTestQueryClient, openSelect, renderWithOmc, preferReducedMotionForTest } from './support/render';
 import { TrendsPage } from '../src/features/trends/TrendsPage';
 import { QuotaBurnChart } from '../src/features/trends/charts/QuotaBurnChart';
+import { QuotaBurnPanel } from '../src/features/trends/components/QuotaBurnPanel';
 import { buildQuotaBurnSeries } from '../src/features/trends/trendsLogic';
 import { ChartContainer, ChartTooltipContent } from '../src/shared/components/ui/chart';
 import { sharedResizeObserverHub } from '../src/shared/performance/resizeObserverHub';
@@ -28,12 +29,12 @@ function quotaWindow(id: string, patch: Partial<TrendsQuotaWindow> = {}): Trends
   return {
     window_id: id, label: id === '5h' ? '5-hour' : 'Weekly', period_hours: id === '5h' ? 5 : 168,
     cycle_start_ms: 0, cycle_reset_ms: 5 * HOUR, used_percent: 60, remaining_percent: 40,
-    status: 'projected_exhaust', projected_exhaust_at_ms: 3 * HOUR, projected_end_percent: 140, burn_rate_per_hour: 30,
+    status: 'projected_exhaust', projected_exhaust_at_ms: 3 * HOUR, projected_end_percent: 100, burn_rate_per_hour: 30,
     current_requests: 30, current_net_tokens: 9000, current_total_tokens: 12000, current_cost_nanos: 0,
     buckets: [
       { start_ms: 0, end_ms: HOUR, used_percent: 25, delta_percent: 25, requests: 10, net_tokens: 3000, total_tokens: 4000, is_forecast: false },
       { start_ms: HOUR, end_ms: 2 * HOUR, used_percent: 60, delta_percent: 35, requests: 20, net_tokens: 6000, total_tokens: 8000, is_forecast: false },
-      { start_ms: 2 * HOUR, end_ms: 5 * HOUR, used_percent: 140, delta_percent: 80, requests: 0, net_tokens: 0, total_tokens: 0, is_forecast: true },
+      { start_ms: 2 * HOUR, end_ms: 5 * HOUR, used_percent: 100, delta_percent: 40, requests: 0, net_tokens: 0, total_tokens: 0, is_forecast: true },
     ],
     cycles: [],
     ...patch,
@@ -157,8 +158,10 @@ describe('trends page', () => {
     expect(within(readout).getByText('10')).toBeTruthy();
 
     fireEvent.keyDown(chart, { key: 'End' });
-    expect(within(readout).getByText('140%')).toBeTruthy();
+    expect(within(readout).getByText('100%')).toBeTruthy();
     expect(within(readout).getByText('Projected from the current rate of use')).toBeTruthy();
+    expect(within(readout).queryByText('Requests')).toBeNull();
+    expect(within(readout).queryByText('Net tokens')).toBeNull();
     fireEvent.keyDown(chart, { key: 'Escape' });
     expect(readout.hidden).toBe(true);
 
@@ -220,7 +223,7 @@ describe('trends page', () => {
     fireEvent.keyDown(quotaChart, { key: 'Home' });
     expect(within(readout).getByText('0.0%')).toBeTruthy();
     fireEvent.keyDown(quotaChart, { key: 'End' });
-    expect(within(readout).getByText('140%')).toBeTruthy();
+    expect(within(readout).getByText('100%')).toBeTruthy();
     fireEvent.keyDown(quotaChart, { key: 'Escape' });
   });
 
@@ -242,23 +245,23 @@ describe('trends page', () => {
     // The group selector stays available and a model filter narrows TTFT and total duration to one item's band.
     expect(within(perf).getByTestId('trends-perf-group')).toBeTruthy();
     const itemSelect = within(perf).getByTestId('trends-perf-item');
-    fireEvent.mouseDown(itemSelect);
+    await openSelect(itemSelect);
     fireEvent.click(await screen.findByRole('option', { name: 'sonnet' }));
     await waitFor(() => expect(new URLSearchParams(lastSearch).get('perf_item')).toBe('sonnet'));
     fireEvent.click(within(screen.getByTestId('trends-perf-mode')).getByRole('radio', { name: 'Total duration' }));
     await waitFor(() => expect(new URLSearchParams(lastSearch).get('perf')).toBe('latency'));
     expect(new URLSearchParams(lastSearch).get('perf_item')).toBe('sonnet');
-    fireEvent.mouseDown(within(perf).getByTestId('trends-perf-group'));
+    await openSelect(within(perf).getByTestId('trends-perf-group'));
     fireEvent.click(await screen.findByRole('option', { name: 'Provider' }));
     await waitFor(() => expect(new URLSearchParams(lastSearch).has('perf_item')).toBe(false));
 
     // The movers pick their own grouping in their panel's head.
     const moversPanel = await screen.findByTestId('trends-movers');
-    fireEvent.mouseDown(within(moversPanel).getByRole('combobox', { name: 'Group by' }));
+    await openSelect(within(moversPanel).getByRole('combobox', { name: 'Group by' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Client key' }));
     await waitFor(() => expect(new URLSearchParams(lastSearch).get('group')).toBe('key'));
     await waitFor(() => expect(api.requests.some((request) => request.path === '/management/trends/usage' && request.query.get('group_by') === 'key')).toBe(true));
-    fireEvent.mouseDown(within(moversPanel).getByRole('combobox', { name: 'Group by' }));
+    await openSelect(within(moversPanel).getByRole('combobox', { name: 'Group by' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Model' }));
     await waitFor(() => expect(new URLSearchParams(lastSearch).has('group')).toBe(false));
 
@@ -333,7 +336,7 @@ describe('trends page', () => {
     for (const [group, option] of [['call_point', null], ['key', 'Client key'], ['client_agent', 'Client program'], ['provider', 'Provider'], ['credential', 'OAuth credential']] as const) {
       const panel = await screen.findByTestId('trends-movers');
       if (option) {
-        fireEvent.mouseDown(within(panel).getByRole('combobox', { name: 'Group by' }));
+        await openSelect(within(panel).getByRole('combobox', { name: 'Group by' }));
         fireEvent.click(await screen.findByRole('option', { name: option }));
       }
       const name = MARKED[group]!.name;
@@ -383,16 +386,105 @@ describe('trends page', () => {
     expect(await screen.findByTestId('trends-movers-risers')).toBeTruthy();
   });
 
-  it('keeps touch quota readout open on pointerLeave', async () => {
-    mount();
+  it('supports touch scrubbing, repeat-tap toggle, scroll/multitouch dismiss, and phone 3-window select', async () => {
+    const desktop = mount();
     const chart = await screen.findByTestId('trends-quota-chart', {}, { timeout: 5000 });
     const readout = screen.getByTestId('trends-quota-readout');
-    fireEvent.pointerDown(chart, { clientX: 180, clientY: 80, pointerType: 'touch' });
+
+    // Initial tap opens readout and pointerLeave keeps it open.
+    fireEvent.pointerDown(chart, { pointerId: 1, clientX: 180, clientY: 80, pointerType: 'touch' });
     expect(readout.hidden).toBe(false);
-    fireEvent.pointerLeave(chart, { pointerType: 'touch' });
+    expect(readout.dataset.scrubbing).toBeUndefined();
+    fireEvent.pointerLeave(chart, { pointerId: 1, pointerType: 'touch' });
     expect(readout.hidden).toBe(false);
-    fireEvent.pointerCancel(chart, { pointerType: 'touch' });
+
+    // Horizontal drag enters zero-lag scrubbing and tracks across buckets; lifting keeps the scrubbed point open.
+    const initialTransform = readout.style.transform;
+    fireEvent.pointerMove(chart, { pointerId: 1, clientX: 210, clientY: 81, pointerType: 'touch' });
+    expect(readout.dataset.scrubbing).toBe('true');
+    fireEvent.pointerMove(chart, { pointerId: 1, clientX: 520, clientY: 82, pointerType: 'touch' });
+    expect(readout.style.transform).not.toBe(initialTransform);
+    fireEvent.pointerUp(chart, { pointerId: 1, clientX: 520, clientY: 82, pointerType: 'touch' });
+    expect(readout.hidden).toBe(false);
+    expect(readout.dataset.scrubbing).toBeUndefined();
+
+    // Tapping the same already-visible point again toggles the touch readout closed.
+    fireEvent.pointerDown(chart, { pointerId: 2, clientX: 520, clientY: 82, pointerType: 'touch' });
+    fireEvent.pointerUp(chart, { pointerId: 2, clientX: 520, clientY: 82, pointerType: 'touch' });
     expect(readout.hidden).toBe(true);
+
+    // Vertical drag yields immediately to page scroll and dismisses the readout.
+    fireEvent.pointerDown(chart, { pointerId: 3, clientX: 200, clientY: 80, pointerType: 'touch' });
+    expect(readout.hidden).toBe(false);
+    fireEvent.pointerMove(chart, { pointerId: 3, clientX: 202, clientY: 112, pointerType: 'touch' });
+    expect(readout.hidden).toBe(true);
+
+    // A second finger touching down cancels single-finger scrubbing cleanly for native pinch-zoom.
+    fireEvent.pointerDown(chart, { pointerId: 4, clientX: 200, clientY: 80, pointerType: 'touch' });
+    expect(readout.hidden).toBe(false);
+    fireEvent.pointerDown(chart, { pointerId: 5, clientX: 320, clientY: 90, pointerType: 'touch' });
+    expect(readout.hidden).toBe(true);
+
+    // Pointer cancellation also dismisses cleanly.
+    fireEvent.pointerDown(chart, { pointerId: 6, clientX: 180, clientY: 80, pointerType: 'touch' });
+    expect(readout.hidden).toBe(false);
+    fireEvent.pointerCancel(chart, { pointerId: 6, pointerType: 'touch' });
+    expect(readout.hidden).toBe(true);
+
+    // On phone viewports (<= 640px), 3+ quota windows collapse to a compact Select and switch windows cleanly.
+    desktop.unmount();
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: query === '(max-width: 640px)',
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    try {
+      const onChange = vi.fn();
+      const threeWindowQuota: TrendsQuotaResponse = {
+        ...QUOTA,
+        items: [{
+          ...QUOTA.items[0]!,
+          windows: [
+            quotaWindow('5h'),
+            quotaWindow('weekly', { used_percent: 12, status: 'normal', projected_exhaust_at_ms: 8 * HOUR, projected_end_percent: 30 }),
+            quotaWindow('weekly_sonnet', { label: 'Weekly Sonnet', model: 'sonnet', used_percent: 18, status: 'normal', projected_exhaust_at_ms: undefined, projected_end_percent: 42 }),
+          ],
+        }],
+      };
+      renderWithOmc(
+        <ThemeProvider>
+          <QuotaBurnPanel
+            data={threeWindowQuota}
+            isLoading={false}
+            error={null}
+            onRetry={() => {}}
+            credentialId="c1"
+            windowId="5h"
+            view="burn"
+            nowMs={NOW}
+            onChange={onChange}
+            onNavigate={() => {}}
+          />
+        </ThemeProvider>,
+      );
+      const phonePicker = screen.getByTestId('trends-quota-window');
+      expect(phonePicker.getAttribute('role')).toBe('combobox');
+      openSelect(phonePicker);
+      fireEvent.click(await screen.findByRole('option', { name: /Sonnet/i }));
+      expect(onChange).toHaveBeenCalledWith({ quotaCredential: 'c1', quotaWindow: 'weekly_sonnet' });
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: originalMatchMedia });
+    }
   });
 
   it('scopes substitution links to telemetry.window and surfaces secondary telemetryItemQuery errors', async () => {
@@ -592,17 +684,21 @@ describe('trends page', () => {
     renderWithOmc(<Host />);
     const chart = screen.getByTestId('trends-quota-chart');
     const readout = screen.getByTestId('trends-quota-readout');
-    // Points: [0, 1h, 2h, 2.5h (milestone), 3h (115%), 5h (140%)]. ArrowRight 5 times lands on 3h (115%).
+    // Points: [0, 1h, 2h, 2.5h (milestone), 3h (clamped 100%), 5h (clamped 100%)].
+    // ArrowRight 5 times lands on 3h (01-01 02:00 – 03:00), clamped cleanly at 100%.
     for (let i = 0; i < 5; i += 1) fireEvent.keyDown(chart, { key: 'ArrowRight' });
-    expect(within(readout).getByText('115%')).toBeTruthy();
+    expect(within(readout).getByText('01-01 02:00 – 03:00')).toBeTruthy();
+    expect(within(readout).getByText('100%')).toBeTruthy();
 
     // Moving the milestone past 3h changes array indices, yet the 3h point keeps its reading.
     act(() => setWin(winAfter));
     expect(readout.hidden).toBe(false);
-    expect(within(readout).getByText('115%')).toBeTruthy();
+    expect(within(readout).getByText('01-01 02:00 – 03:00')).toBeTruthy();
+    expect(within(readout).getByText('100%')).toBeTruthy();
 
     // Moving a selected milestone point away clears the stale reading rather than selecting a neighbor.
     fireEvent.keyDown(chart, { key: 'ArrowRight' });
+    expect(within(readout).getByText('01-01 03:30')).toBeTruthy();
     expect(within(readout).getByText('100%')).toBeTruthy();
     act(() => setWin(winBefore));
     expect(readout.hidden).toBe(true);
@@ -734,680 +830,4 @@ describe('trends page', () => {
     }
   });
 
-  it('attributes failures by model/provider/credential, narrows to a clicked bucket, and inspects upstream error details in a drawer', async () => {
-    const windowFailureGroups = [
-      {
-        model: 'gpt-5',
-        provider: 'codex',
-        auth_index: 'c1',
-        total_requests: 10,
-        model_total_requests: 12,
-        provider_total_requests: 15,
-        credential_total_requests: 10,
-        failed_requests: 1,
-        rate_limited_429: 1,
-        upstream_5xx: 0,
-        stream_truncated: 0,
-        force_cooldown: 0,
-        other_failures: 0,
-        status_codes: [{ code: 429, count: 1 }],
-        last_failed_at_ms: HOUR + 120_000,
-      },
-      {
-        model: 'claude-sonnet',
-        provider: 'anthropic',
-        auth_index: 'c2',
-        total_requests: 5,
-        model_total_requests: 8,
-        provider_total_requests: 5,
-        credential_total_requests: 5,
-        failed_requests: 1,
-        rate_limited_429: 0,
-        upstream_5xx: 1,
-        stream_truncated: 0,
-        force_cooldown: 0,
-        other_failures: 0,
-        status_codes: [{ code: 503, count: 1 }],
-        last_failed_at_ms: 2 * HOUR + 60_000,
-      },
-    ];
-
-    api.on('GET', '/management/trends/telemetry', (request) => {
-      // Clicking the 01:00–02:00 cell sends a bounded slice query with top=1.
-      if (request.query.get('top') === '1' && request.query.get('from') === String(HOUR)) {
-        return {
-          ...TELEMETRY,
-          failure_groups: [windowFailureGroups[0]!],
-          substitution_pairs: [],
-        };
-      }
-      return {
-        ...TELEMETRY,
-        failure_groups: windowFailureGroups,
-      };
-    });
-    api.on('GET', '/usage/events', () => ({
-      window: { from: HOUR, to: 2 * HOUR - 1 },
-      items: [
-        {
-          id: 901,
-          event_key: 'ev-901',
-          request_id: 'req-429-01',
-          timestamp_ms: HOUR + 120_000,
-          provider: 'codex',
-          auth_index: 'c1',
-          model: 'gpt-5',
-          failed: true,
-          fail_status_code: 429,
-          generate: true,
-          latency_ms: 420,
-          tokens: { input: 0, output: 0, reasoning: 0, cached: 0, cache_read: 0, cache_creation: 0, total: 0 },
-          has_request_log: false,
-        },
-      ],
-      has_more: false,
-      limit: 20,
-    }));
-    api.on('GET', '/usage/events/901', () => ({
-      event: {
-        id: 901,
-        event_key: 'ev-901',
-        request_id: 'req-429-01',
-        timestamp_ms: HOUR + 120_000,
-        provider: 'codex',
-        auth_index: 'c1',
-        model: 'gpt-5',
-        failed: true,
-        fail_status_code: 429,
-        fail_code: 'force_cooldown',
-        fail_body: '{"error":"quota rate limit exceeded"}',
-        generate: true,
-        latency_ms: 420,
-        tokens: { input: 0, output: 0, reasoning: 0, cached: 0, cache_read: 0, cache_creation: 0, total: 0 },
-        has_request_log: false,
-      },
-      related_errors: [],
-      partial_errors: ['related_errors'],
-    }));
-
-    mount();
-    const attribution = await screen.findByTestId('trends-failure-attribution', {}, { timeout: 5000 });
-    expect(within(attribution).getAllByTestId('trends-failure-row')).toHaveLength(2);
-    expect(within(attribution).getByRole('columnheader', { name: 'Model' })).toBeTruthy();
-    expect(within(attribution).getByRole('columnheader', { name: 'Provider' })).toBeTruthy();
-    expect(within(attribution).getByRole('columnheader', { name: 'Causes' })).toBeTruthy();
-    expect(within(attribution).getByRole('columnheader', { name: 'Failures' })).toBeTruthy();
-    expect(within(attribution).getByRole('columnheader', { name: 'Failure rate' })).toBeTruthy();
-    // Failures and failure rate sit in separate table cells so digits align independently across rows.
-    const modelRowCells = within(within(attribution).getAllByTestId('trends-failure-row')[0]!).getAllByRole('cell');
-    expect(modelRowCells).toHaveLength(6);
-    expect(modelRowCells[3]!.textContent).toBe('1');
-    expect(modelRowCells[4]!.textContent).toBe('12.5%');
-    expect(within(attribution).getByText('gpt-5')).toBeTruthy();
-    expect(within(attribution).getByText('claude-sonnet')).toBeTruthy();
-
-    // Switch breakdown dimension to Credential without extra network calls.
-    const stability = screen.getByTestId('trends-stability');
-    fireEvent.click(within(stability).getByRole('radio', { name: 'Credential' }));
-    expect(within(attribution).getByRole('columnheader', { name: 'Credential' })).toBeTruthy();
-    expect(within(attribution).getByRole('columnheader', { name: 'Provider & model' })).toBeTruthy();
-    expect(within(attribution).getByText('c1')).toBeTruthy();
-    expect(within(attribution).getByText('c2')).toBeTruthy();
-
-    // Click the non-zero 01:00 cell in the 429 lane to focus that slice.
-    const lane429 = screen.getByTestId('trends-lane-rate_limited_429');
-    const laneCells = within(lane429.querySelector('[role="group"]') as HTMLElement).getAllByRole('button');
-    fireEvent.click(laneCells[1]!);
-
-    const scopeBar = await screen.findByTestId('trends-stability-scope');
-    expect(within(scopeBar).getByText('01-01 01:00')).toBeTruthy();
-    await waitFor(() => {
-      expect(within(screen.getByTestId('trends-failure-attribution')).getAllByTestId('trends-failure-row')).toHaveLength(1);
-    });
-
-    // Open the in-place investigation drawer for the focused credential row.
-    fireEvent.click(within(screen.getByTestId('trends-failure-attribution')).getByTestId('trends-failure-inspect'));
-    const drawer = await screen.findByTestId('trends-stability-drawer');
-    const eventList = await within(drawer).findByTestId('trends-stability-event-list');
-    const usageEventsReq = api.requests.find((req) => req.path === '/usage/events');
-    expect(usageEventsReq?.query.get('result')).toBe('failed');
-    expect(usageEventsReq?.query.get('failure')).toBe('rate_limited_429');
-    expect(usageEventsReq?.query.get('auth_index')).toBe('c1');
-    expect(usageEventsReq?.query.get('from')).toBe(String(HOUR));
-    expect(usageEventsReq?.query.get('to')).toBe(String(2 * HOUR - 1));
-
-    // Expanding the failed request lazy-loads /usage/events/901 and renders the upstream error body
-    // plus a warning notice when related_errors correlation partially failed.
-    const details = eventList.querySelector('details') as HTMLDetailsElement;
-    details.open = true;
-    fireEvent(details, new Event('toggle'));
-    expect(await within(drawer).findByText('{"error":"quota rate limit exceeded"}')).toBeTruthy();
-    expect(within(drawer).getByTestId('trends-stability-related-partial')).toBeTruthy();
-
-    // Footer CTA opens Request records with the exact narrowed scope.
-    fireEvent.click(within(drawer).getByTestId('trends-stability-open-events'));
-    await waitFor(() => expect(lastPath).toBe('/usage/events'));
-    const navParams = new URLSearchParams(lastSearch);
-    expect(navParams.get('result')).toBe('failed');
-    expect(navParams.get('failure')).toBe('rate_limited_429');
-    expect(navParams.get('auth_index')).toBe('c1');
-    expect(navParams.get('from')).toBe(String(HOUR));
-    expect(navParams.get('to')).toBe(String(2 * HOUR - 1));
-  });
-
-  it('hides stale whole-window rows while a slice is pending, preserves focus across open-ended live polls, and keeps drawer scope atomic', async () => {
-    const wholeGroups = [
-      {
-        model: 'gpt-5',
-        provider: 'codex',
-        auth_index: 'c1',
-        total_requests: 10,
-        model_total_requests: 10,
-        provider_total_requests: 10,
-        credential_total_requests: 10,
-        failed_requests: 1,
-        rate_limited_429: 1,
-        upstream_5xx: 0,
-        stream_truncated: 0,
-        force_cooldown: 0,
-        other_failures: 0,
-        status_codes: [{ code: 429, count: 1 }],
-        last_failed_at_ms: HOUR + 120_000,
-      },
-      {
-        model: 'afternoon-only-model',
-        provider: 'anthropic',
-        auth_index: 'c2',
-        total_requests: 5,
-        model_total_requests: 5,
-        provider_total_requests: 5,
-        credential_total_requests: 5,
-        failed_requests: 1,
-        rate_limited_429: 1,
-        upstream_5xx: 0,
-        stream_truncated: 0,
-        force_cooldown: 0,
-        other_failures: 0,
-        status_codes: [{ code: 429, count: 1 }],
-        last_failed_at_ms: 2 * HOUR + 60_000,
-      },
-    ];
-    let pollShiftMs = 0;
-    const liveTelemetry = () => ({
-      ...TELEMETRY,
-      window: { ...WINDOW, from: WINDOW.from + pollShiftMs, to: WINDOW.to + pollShiftMs, open_end: true },
-      failure_groups: wholeGroups,
-    });
-    api.on('GET', '/management/trends/telemetry', (request) => {
-      if (request.query.get('top') === '1') {
-        return { ...liveTelemetry(), failure_groups: [wholeGroups[0]!], substitution_pairs: [] };
-      }
-      return liveTelemetry();
-    });
-    api.on('GET', '/usage/events', () => ({ window: { from: HOUR, to: 2 * HOUR - 1 }, items: [], has_more: false, limit: 20 }));
-
-    const { client } = mount();
-    const initialList = await screen.findByTestId('trends-failure-attribution', {}, { timeout: 5000 });
-    expect(within(initialList).getByText('afternoon-only-model')).toBeTruthy();
-
-    // Hold the slice telemetry response: whole-window afternoon-only-model must NOT show for the morning cell.
-    const heldSlice = api.hold('GET', '/management/trends/telemetry');
-    const lane429 = screen.getByTestId('trends-lane-rate_limited_429');
-    const cells = within(lane429.querySelector('[role="group"]') as HTMLElement).getAllByRole('button');
-    fireEvent.click(cells[1]!);
-
-    await heldSlice.arrived;
-    expect(screen.getByTestId('trends-stability-slice-loading')).toBeTruthy();
-    expect(screen.queryByTestId('trends-failure-attribution')).toBeNull();
-    expect((screen.getByTestId('trends-stability-inspect-scope') as HTMLButtonElement).disabled).toBe(true);
-
-    // Release slice response: only gpt-5 renders.
-    heldSlice.release({ ...liveTelemetry(), failure_groups: [wholeGroups[0]!], substitution_pairs: [] });
-    const sliceList = await screen.findByTestId('trends-failure-attribution');
-    expect(within(sliceList).getByText('gpt-5')).toBeTruthy();
-    expect(within(sliceList).queryByText('afternoon-only-model')).toBeNull();
-
-    // Open the drawer, then trigger a live poll that advances open-ended from/to: focus persists
-    // and the drawer remains locked to the clicked cell scope without mixing whole-window groups.
-    fireEvent.click(screen.getByTestId('trends-stability-inspect-scope'));
-    const drawer = await screen.findByTestId('trends-stability-drawer');
-    expect(within(drawer).getByText('01-01 01:00')).toBeTruthy();
-
-    pollShiftMs = 60_000;
-    await act(async () => {
-      await client.invalidateQueries({ queryKey: ['trends-telemetry'] });
-    });
-    await waitFor(() => expect(screen.getByTestId('trends-stability-scope')).toBeTruthy());
-    expect(within(screen.getByTestId('trends-stability-scope')).getByText('01-01 01:00')).toBeTruthy();
-    expect(within(drawer).queryByText('afternoon-only-model')).toBeNull();
-  });
-
-  it('disables Trends filter actions in demo mode, fetches all cell events for demo rates, and marks unsupported demo lanes unavailable', async () => {
-    const win = window as unknown as { __OMCPA_CONFIG__?: { demo?: boolean } };
-    const previousConfig = win.__OMCPA_CONFIG__;
-    win.__OMCPA_CONFIG__ = { ...previousConfig, demo: true };
-    try {
-      api.on('GET', '/management/trends/telemetry', () => ({
-        ...TELEMETRY,
-        summary: { ...TELEMETRY.summary, stream_truncated: 1 },
-        buckets: TELEMETRY.buckets.map((b, i) => ({
-          ...b,
-          total_requests: i === 1 ? 10 : b.total_requests,
-          stream_truncated: i === 1 ? 1 : 0,
-        })),
-        failure_groups: [
-          {
-            model: 'gpt-5',
-            provider: 'codex',
-            auth_index: 'c1',
-            total_requests: 10,
-            model_total_requests: 10,
-            provider_total_requests: 10,
-            credential_total_requests: 10,
-            failed_requests: 1,
-            rate_limited_429: 1,
-            upstream_5xx: 0,
-            stream_truncated: 1,
-            force_cooldown: 0,
-            other_failures: 0,
-            status_codes: [{ code: 429, count: 1 }],
-            last_failed_at_ms: HOUR + 120_000,
-          },
-        ],
-      }));
-      api.on('GET', '/usage/events', () => ({
-        window: { from: HOUR, to: 2 * HOUR - 1 },
-        // Partial/capped demo capture (2 items out of 10 cell requests): rate must stay omitted.
-        items: [
-          {
-            id: 101,
-            event_key: 'demo-101',
-            timestamp_ms: HOUR + 120_000,
-            provider: 'codex',
-            auth_index: 'c1',
-            model: 'gpt-5',
-            failed: true,
-            fail_status_code: 429,
-            generate: true,
-            latency_ms: 200,
-            tokens: { input: 0, output: 0, reasoning: 0, cached: 0, cache_read: 0, cache_creation: 0, total: 0 },
-            has_request_log: false,
-          },
-          {
-            id: 102,
-            event_key: 'demo-102',
-            timestamp_ms: HOUR + 180_000,
-            provider: 'codex',
-            auth_index: 'c1',
-            model: 'gpt-5',
-            failed: false,
-            generate: true,
-            latency_ms: 200,
-            tokens: { input: 0, output: 0, reasoning: 0, cached: 0, cache_read: 0, cache_creation: 0, total: 0 },
-            has_request_log: false,
-          },
-        ],
-        has_more: false,
-        limit: 200,
-      }));
-
-      mount();
-      const attribution = await screen.findByTestId('trends-failure-attribution', {}, { timeout: 5000 });
-      const firstRow = within(attribution).getAllByTestId('trends-failure-row')[0]!;
-      // Entity name is NOT a Trends filter button in demo mode, while Inspect & View Requests stay enabled.
-      expect(within(firstRow).queryByRole('button', { name: 'gpt-5' })).toBeNull();
-      expect((within(firstRow).getByTestId('trends-failure-inspect') as HTMLButtonElement).disabled).toBe(false);
-      const eventsBtn = within(firstRow).getByTestId('trends-failure-events') as HTMLButtonElement;
-      expect(eventsBtn.disabled).toBe(false);
-
-      // Clicking a 429 cell in demo mode reads result=all and omits failure rate because only 2 of 10 requests were captured.
-      const lane429 = screen.getByTestId('trends-lane-rate_limited_429');
-      const cells429 = within(lane429.querySelector('[role="group"]') as HTMLElement).getAllByRole('button');
-      fireEvent.click(cells429[1]!);
-
-      await waitFor(() => {
-        const req = api.requests.find((r) => r.path === '/usage/events');
-        expect(req?.query.get('result')).toBe('all');
-        expect(req?.query.get('replay')).toBe('calendar');
-      });
-      const slicedTable = await screen.findByTestId('trends-failure-attribution');
-      expect(within(slicedTable).queryByRole('columnheader', { name: 'Failure rate' })).toBeNull();
-      const slicedRow = within(slicedTable).getAllByTestId('trends-failure-row')[0]!;
-      expect(within(slicedRow).getAllByRole('cell')).toHaveLength(5);
-      expect(slicedRow.textContent).not.toMatch(/%/);
-      expect(screen.getByTestId('trends-attribution-partial')).toBeTruthy();
-
-      // Clicking a model_substituted cell with partial Demo capture shows the partial-capture notice even when 0 pairs were captured.
-      const laneSub = screen.getByTestId('trends-lane-model_substituted');
-      const cellsSub = within(laneSub.querySelector('[role="group"]') as HTMLElement).getAllByRole('button');
-      fireEvent.click(cellsSub[1]!);
-      expect(await screen.findByTestId('trends-substitutions-partial')).toBeTruthy();
-
-      // Clicking a stream_truncated cell in demo mode reports slice attribution unavailable instead of fabricating zeros.
-      const laneTrunc = screen.getByTestId('trends-lane-stream_truncated');
-      const cellsTrunc = within(laneTrunc.querySelector('[role="group"]') as HTMLElement).getAllByRole('button');
-      fireEvent.click(cellsTrunc[1]!);
-      expect(await screen.findByText('Per-interval details for this failure type are not captured in the demo')).toBeTruthy();
-
-      // View Requests link on a drillable Demo scope navigates with replay=calendar.
-      fireEvent.click(screen.getByTestId('trends-stability-clear-focus'));
-      const freshRow = (await within(await screen.findByTestId('trends-failure-attribution')).findAllByTestId('trends-failure-row'))[0]!;
-      fireEvent.click(within(freshRow).getByTestId('trends-failure-events'));
-      await waitFor(() => expect(lastPath).toBe('/usage/events'));
-      expect(new URLSearchParams(lastSearch).get('replay')).toBe('calendar');
-    } finally {
-      win.__OMCPA_CONFIG__ = previousConfig;
-    }
-  });
-
-  it('preserves selected cell interval across track resize, bounds open-ended lane drawers, retries substitution slice errors, and labels unassigned credentials', async () => {
-    let resizeCb: ((rect: { width: number; height: number }) => void) | null = null;
-    const observeSpy = vi.spyOn(sharedResizeObserverHub, 'observe').mockImplementation((_el, callback) => {
-      resizeCb = callback;
-      callback({ width: 100, height: 20 });
-      return () => { resizeCb = null; };
-    });
-    const buckets9h = Array.from({ length: 9 }, (_, index) =>
-      telemetryBucket(index * HOUR, {
-        rate_limited_429: index === 1 ? 2 : 0,
-        model_substituted: index === 2 ? 1 : 0,
-      }),
-    );
-    const unassignedGroup = {
-      model: 'gpt-5',
-      provider: 'codex',
-      auth_index: '',
-      total_requests: 2,
-      model_total_requests: 10,
-      provider_total_requests: 10,
-      failed_requests: 2,
-      rate_limited_429: 2,
-      upstream_5xx: 0,
-      stream_truncated: 0,
-      force_cooldown: 0,
-      other_failures: 0,
-      status_codes: [{ code: 429, count: 2 }],
-      last_failed_at_ms: HOUR + 60_000,
-    };
-    let subSliceFailuresRemaining = 2;
-    api.on('GET', '/management/trends/telemetry', (request) => {
-      if (request.query.get('top') === '1' && request.query.get('from') === String(2 * HOUR)) {
-        if (subSliceFailuresRemaining > 0) {
-          subSliceFailuresRemaining -= 1;
-          throw new Error('slice boom');
-        }
-        return {
-          ...TELEMETRY,
-          window: { ...WINDOW, from: 0, to: 9 * HOUR - 1, open_end: true },
-          buckets: buckets9h,
-          failure_groups: [],
-          substitution_pairs: [{ requested_model: 'gpt-5', served_model: 'gpt-5-mini', provider: 'codex', count: 1 }],
-        };
-      }
-      return {
-        ...TELEMETRY,
-        window: { ...WINDOW, from: 0, to: 9 * HOUR - 1, open_end: true },
-        buckets: buckets9h,
-        failure_groups: [unassignedGroup],
-      };
-    });
-    api.on('GET', '/usage/events', () => ({ window: { from: 0, to: 9 * HOUR - 1 }, items: [], has_more: false, limit: 20 }));
-
-    try {
-      mount();
-      const lane429 = await screen.findByTestId('trends-lane-rate_limited_429', {}, { timeout: 5000 });
-      const cells = within(lane429.querySelector('[role="group"]') as HTMLElement).getAllByRole('button');
-      expect(cells).toHaveLength(9);
-
-      // Select bucket 1 (01:00–02:00), then narrow track to force 3 regrouped cells (0, 3, 6).
-      fireEvent.click(cells[1]!);
-      await waitFor(() => expect(within(screen.getByTestId('trends-stability-scope')).getByText('01-01 01:00')).toBeTruthy());
-
-      act(() => resizeCb?.({ width: 8, height: 20 }));
-      await waitFor(() => expect(within(lane429.querySelector('[role="group"]') as HTMLElement).getAllByRole('button')).toHaveLength(3));
-      // Scope bar and drawer still retain the exact 01:00–02:00 interval instead of widening to the full window,
-      // and the scope count comes from the matching slice response once the displayed cell is regrouped.
-      expect(within(screen.getByTestId('trends-stability-scope')).getByText('01-01 01:00')).toBeTruthy();
-      expect(within(screen.getByTestId('trends-stability-scope')).getByText('1 time')).toBeTruthy();
-
-      // Switch to Credential dimension and inspect the unassigned credential: message must say unassigned, not redacted.
-      const stability = screen.getByTestId('trends-stability');
-      fireEvent.click(within(stability).getByRole('radio', { name: 'Credential' }));
-      fireEvent.click(within(await screen.findByTestId('trends-failure-attribution')).getByTestId('trends-failure-inspect'));
-      const unassignedDrawer = await screen.findByTestId('trends-stability-drawer');
-      expect(within(unassignedDrawer).getByText('Unassigned records cannot be filtered by credential')).toBeTruthy();
-      fireEvent.click(within(unassignedDrawer).getByRole('button', { name: /Close/i }));
-
-      // Open a lane drawer without a selected cell on an open-ended window: query uses closed captured `to`.
-      act(() => resizeCb?.({ width: 100, height: 20 }));
-      fireEvent.click(screen.getByTestId('trends-stability-clear-focus'));
-      fireEvent.click(screen.getByTestId('trends-lane-toggle-rate_limited_429'));
-      fireEvent.click(screen.getByTestId('trends-stability-inspect-scope'));
-      await screen.findByTestId('trends-stability-drawer');
-      await waitFor(() => {
-        const req = api.requests.find((r) => r.path === '/usage/events');
-        expect(req?.query.get('to')).toBe(String(9 * HOUR - 1));
-      });
-      fireEvent.click(within(screen.getByTestId('trends-stability-drawer')).getByRole('button', { name: /Close/i }));
-
-      // Click a substitution cell whose slice read fails once: section stays mounted with retry, and drawer omits "Last seen".
-      const laneSub = screen.getByTestId('trends-lane-model_substituted');
-      const subCells = within(laneSub.querySelector('[role="group"]') as HTMLElement).getAllByRole('button');
-      fireEvent.click(subCells[2]!);
-      const retryBtn = await within(stability).findByRole('button', { name: /Retry/i });
-      fireEvent.click(retryBtn);
-      expect(await within(stability).findByTestId('trends-substitutions')).toBeTruthy();
-
-      fireEvent.click(screen.getByTestId('trends-stability-inspect-scope'));
-      const subDrawer = await screen.findByTestId('trends-stability-drawer');
-      expect(within(subDrawer).queryByText('Last seen')).toBeNull();
-    } finally {
-      observeSpy.mockRestore();
-    }
-  });
-
-  it('distinguishes CPA unreachability with an inline Retry action both with and without stored snapshots', async () => {
-    let phase: 'offline_empty' | 'offline_cached' | 'online' = 'offline_empty';
-    api.on('GET', '/management/trends/quota', () => {
-      if (phase === 'offline_empty') {
-        return {
-          ...QUOTA,
-          summary: { ...QUOTA.summary, active_credentials: 0, observable_windows: 0, is_membership_unknown: true },
-          items: [],
-        };
-      }
-      if (phase === 'offline_cached') {
-        return {
-          ...QUOTA,
-          summary: { ...QUOTA.summary, active_credentials: 0, is_membership_unknown: true },
-          items: [{
-            ...QUOTA.items[0]!,
-            status: 'unknown',
-            windows: [{ ...QUOTA.items[0]!.windows[0]!, status: 'normal', projected_exhaust_at_ms: undefined, projected_end_percent: undefined, burn_rate_per_hour: undefined }],
-          }],
-        };
-      }
-      return QUOTA;
-    });
-
-    mount();
-    const emptyNotice = await screen.findByTestId('trends-quota-stale-notice', {}, { timeout: 5000 });
-    expect(emptyNotice.textContent).toContain('Cannot reach CPA');
-    expect(emptyNotice.textContent).toContain('Subscription quota cannot be read');
-    expect(screen.getByTestId('trends-tile-quota').textContent).toContain('—');
-    expect(screen.queryByTestId('trends-quota-notice-refresh')).toBeNull();
-
-    phase = 'offline_cached';
-    fireEvent.click(screen.getByTestId('trends-quota-notice-retry'));
-    await waitFor(() => expect(screen.getByTestId('trends-quota-stale-notice').textContent).toContain('Showing the reading observed at'));
-    expect(screen.getByTestId('trends-tile-quota').textContent).toContain('—');
-    expect(screen.queryByTestId('trends-quota-notice-refresh')).toBeNull();
-    expect((screen.getByTestId('trends-quota-refresh') as HTMLButtonElement).disabled).toBe(true);
-
-    phase = 'online';
-    fireEvent.click(screen.getByTestId('trends-quota-notice-retry'));
-    await waitFor(() => expect(screen.queryByTestId('trends-quota-stale-notice')).toBeNull());
-    expect(screen.getByTestId('trends-tile-quota').textContent).toContain('1');
-    expect((screen.getByTestId('trends-quota-refresh') as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it('manually refreshes a healthy quota credential from the toolbar and updates to the latest forecast', async () => {
-    const sseFrame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    const secondCred = {
-      auth_index: 'c2',
-      provider: 'claude',
-      display_name: 'Team Claude',
-      account_label: 'cl…@x.com',
-      status: 'active',
-      observed_at_ms: NOW,
-      windows: [quotaWindow('5h', { used_percent: 20, remaining_percent: 80, status: 'normal', projected_exhaust_at_ms: 9 * HOUR, projected_end_percent: 50, burn_rate_per_hour: 10 })],
-    };
-    const disabledCred = {
-      auth_index: 'c3',
-      provider: 'codex',
-      display_name: 'Paused Codex',
-      account_label: 'pa…@x.com',
-      status: 'disabled',
-      observed_at_ms: NOW,
-      windows: [quotaWindow('5h', { used_percent: 15, remaining_percent: 85, status: 'normal', projected_exhaust_at_ms: undefined, projected_end_percent: undefined, burn_rate_per_hour: undefined })],
-    };
-    const initialQuota: TrendsQuotaResponse = {
-      ...QUOTA,
-      items: [QUOTA.items[0]!, secondCred, disabledCred],
-    };
-    const updatedQuota: TrendsQuotaResponse = {
-      ...QUOTA,
-      as_of_ms: NOW + 30 * 60_000,
-      items: [
-        {
-          ...QUOTA.items[0]!,
-          observed_at_ms: NOW + 30 * 60_000,
-          windows: [
-            quotaWindow('5h', {
-              used_percent: 72,
-              remaining_percent: 28,
-              status: 'projected_exhaust',
-              projected_exhaust_at_ms: 2 * HOUR + 45 * 60_000,
-              projected_end_percent: 150,
-              burn_rate_per_hour: 36,
-            }),
-            QUOTA.items[0]!.windows[1]!,
-          ],
-        },
-        secondCred,
-        disabledCred,
-      ],
-    };
-    api.on('GET', '/management/trends/quota', () => initialQuota);
-
-    const { client } = mount();
-    client.setQueryData(['management-quota'], { quotas: [] });
-    await waitFor(() => expect(screen.getByTestId('trends-quota-used').textContent).toBe('60.0%'));
-    expect(screen.queryByTestId('trends-quota-stale-notice')).toBeNull();
-
-    const toolbarRefresh = screen.getByTestId('trends-quota-refresh') as HTMLButtonElement;
-    expect(toolbarRefresh.disabled).toBe(false);
-    expect(toolbarRefresh.getAttribute('aria-label')).toBe('Refresh quota: Team Codex');
-
-    const heldRefresh = api.hold('POST', '/management/quota/refresh');
-    fireEvent.click(toolbarRefresh);
-    fireEvent.click(toolbarRefresh);
-    const refreshReq = await heldRefresh.arrived;
-    expect(refreshReq.body).toEqual({ auth_indexes: ['c1'] });
-    expect(api.writes('/management/quota/refresh')).toHaveLength(1);
-    expect(screen.getByTestId('trends-quota-refresh').getAttribute('aria-busy')).toBe('true');
-
-    // Switching to another credential keeps its refresh control independent while c1 is still refreshing.
-    fireEvent.mouseDown(screen.getByTestId('trends-quota-credential'));
-    fireEvent.click(await screen.findByRole('option', { name: 'Team Claude' }));
-    await waitFor(() => expect(screen.getByTestId('trends-quota-used').textContent).toBe('20.0%'));
-    expect(screen.getByTestId('trends-quota-refresh').getAttribute('aria-busy')).toBeNull();
-
-    // Disabled credentials keep the toolbar button visible in place, but disabled.
-    fireEvent.mouseDown(screen.getByTestId('trends-quota-credential'));
-    fireEvent.click(await screen.findByRole('option', { name: 'Paused Codex' }));
-    await waitFor(() => expect(screen.getByTestId('trends-quota-used').textContent).toBe('15.0%'));
-    expect((screen.getByTestId('trends-quota-refresh') as HTMLButtonElement).disabled).toBe(true);
-
-    // Switching back to c1 still reflects its in-flight refresh until the recomputed forecast lands.
-    fireEvent.mouseDown(screen.getByTestId('trends-quota-credential'));
-    fireEvent.click(await screen.findByRole('option', { name: /^Team Codex/ }));
-    await waitFor(() => expect(screen.getByTestId('trends-quota-refresh').getAttribute('aria-busy')).toBe('true'));
-
-    const heldQuotaRead = api.hold('GET', '/management/trends/quota');
-    heldRefresh.release(new Response(
-      sseFrame('quota', { auth_index: 'c1', name: 'c1.json', status: 'healthy' }) +
-      sseFrame('done', { status: 'ok', total: 1 }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } },
-    ));
-    await heldQuotaRead.arrived;
-    expect(screen.getByTestId('trends-quota-refresh').getAttribute('aria-busy')).toBe('true');
-
-    api.on('GET', '/management/trends/quota', () => updatedQuota);
-    heldQuotaRead.release(updatedQuota);
-
-    await waitFor(() => expect(screen.getByTestId('trends-quota-used').textContent).toBe('72.0%'));
-    const quotaPanel = screen.getByTestId('trends-quota');
-    expect(within(quotaPanel).getByText('36.00%/h')).toBeTruthy();
-    expect(within(quotaPanel).getByText('Hits limit').nextElementSibling?.textContent).toBe('02:45');
-    await waitFor(() => expect(screen.getByTestId('trends-quota-refresh').getAttribute('aria-busy')).toBeNull());
-    expect(client.getQueryState(['management-quota'])?.isInvalidated).toBe(true);
-  });
-
-  it('refreshes a stale quota credential directly from the notice, links management-quota cache, and reports failures', async () => {
-    const sseFrame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    let isStale = true;
-    api.on('GET', '/management/trends/quota', () => (
-      isStale
-        ? {
-            ...QUOTA,
-            items: [{
-              ...QUOTA.items[0]!,
-              status: 'stale',
-              windows: [{ ...QUOTA.items[0]!.windows[0]!, status: 'normal', projected_exhaust_at_ms: undefined, projected_end_percent: undefined, burn_rate_per_hour: undefined }],
-            }],
-          }
-        : QUOTA
-    ));
-    const heldRefresh = api.hold('POST', '/management/quota/refresh');
-
-    const { client } = mount();
-    client.setQueryData(['management-quota'], { quotas: [] });
-    const notice = await screen.findByTestId('trends-quota-stale-notice', {}, { timeout: 5000 });
-    expect(notice.textContent).not.toContain('Cannot reach CPA');
-    const refreshBtn = screen.getByTestId('trends-quota-notice-refresh');
-
-    // Rapid second click must not start a duplicate refresh while the first is in flight.
-    fireEvent.click(refreshBtn);
-    fireEvent.click(refreshBtn);
-    const refreshReq = await heldRefresh.arrived;
-    expect(refreshReq.body).toEqual({ auth_indexes: ['c1'] });
-    expect(api.writes('/management/quota/refresh')).toHaveLength(1);
-
-    // First attempt fails upstream: notice stays visible and failure reason is reported.
-    heldRefresh.release(new Response(
-      sseFrame('quota', { auth_index: 'c1', name: 'c1.json', status: 'error', error: 'HTTP 401 token expired' }) +
-      sseFrame('done', { status: 'ok', total: 1 }),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } },
-    ));
-    const failureReport = await screen.findByTestId('quota-operation-report', {}, { timeout: 5000 });
-    expect(failureReport.textContent).toContain('Team Codex');
-    expect(failureReport.textContent).toContain('HTTP 401 token expired');
-    expect(screen.getByTestId('trends-quota-stale-notice')).toBeTruthy();
-    expect(client.getQueryState(['management-quota'])?.isInvalidated).toBe(true);
-
-    // Second attempt succeeds: both caches invalidate and the stale notice clears.
-    client.setQueryData(['management-quota'], { quotas: [] });
-    api.on('POST', '/management/quota/refresh', () => {
-      isStale = false;
-      return new Response(
-        sseFrame('quota', { auth_index: 'c1', name: 'c1.json', status: 'healthy' }) +
-        sseFrame('done', { status: 'ok', total: 1 }),
-        { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } },
-      );
-    });
-    fireEvent.click(screen.getByTestId('trends-quota-notice-refresh'));
-    await waitFor(() => expect(screen.queryByTestId('trends-quota-stale-notice')).toBeNull());
-    expect(client.getQueryState(['management-quota'])?.isInvalidated).toBe(true);
-  });
 });

@@ -12,7 +12,7 @@
   flex-wrap: wrap;
   min-width: 0;
 }
-.config-search-input {
+.config-toolbar-actions > .config-search-input {
   flex: 0 1 280px;
   width: 280px;
   min-width: 160px;
@@ -171,7 +171,6 @@
   color: var(--muted);
   font-size: var(--text-caption);
   font-weight: 400;
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   text-align: end;
 }
@@ -203,7 +202,6 @@
 .settings-managed-count {
   color: var(--fg);
   font-size: var(--text-body);
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 /* Variant 1: Form Grid */
@@ -233,6 +231,9 @@
   color: var(--muted);
   line-height: var(--leading-normal);
   margin-top: 2px;
+}
+.settings-field-desc.is-warn {
+  color: var(--warn);
 }
 .settings-field-error {
   font-size: var(--text-caption);
@@ -365,7 +366,7 @@
   .config-toolbar-actions {
     width: 100%;
   }
-  .config-search-input {
+  .config-toolbar-actions > .config-search-input {
     flex: 1 1 180px;
     width: auto;
     min-width: 140px;
@@ -402,7 +403,7 @@
   .config-toolbar-actions {
     width: 100%;
   }
-  .config-search-input {
+  .config-toolbar-actions > .config-search-input {
     flex: 1 1 180px;
     width: auto;
     min-width: 140px;
@@ -417,7 +418,7 @@
     justify-content: space-between;
     width: 100%;
   }
-  .config-search-input {
+  .config-toolbar-actions > .config-search-input {
     flex: 1 1 100%;
     width: 100%;
   }
@@ -931,7 +932,6 @@
 }
 .payload-replace-arrow {
   color: var(--meta);
-  font-family: var(--font-mono);
   font-size: var(--text-caption);
   line-height: 1;
   user-select: none;
@@ -966,7 +966,6 @@
 }
 .string-map-arrow {
   color: var(--meta);
-  font-family: var(--font-mono);
   font-size: var(--text-caption);
   line-height: 1;
   user-select: none;
@@ -1011,7 +1010,6 @@
 }
 .pattern-rules-arrow {
   color: var(--meta);
-  font-family: var(--font-mono);
   font-size: var(--text-caption);
   line-height: 1;
   user-select: none;

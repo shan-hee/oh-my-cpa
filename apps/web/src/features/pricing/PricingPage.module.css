@@ -6,7 +6,6 @@
 
 .rate {
   color: var(--fg);
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -118,6 +117,7 @@
 
 .model-text {
   display: flex;
+  flex: 1;
   flex-direction: column;
   justify-content: center;
   gap: 2px;
@@ -153,25 +153,33 @@
 }
 
 .model-sub-line {
-  display: inline-flex;
-  max-width: min(360px, 100%);
+  display: flex;
+  align-items: center;
+  max-width: 100%;
   min-width: 0;
   flex-wrap: nowrap;
   color: var(--muted);
   font-size: var(--text-caption);
 }
 
-.model-sub-line > :global(.meta-line-item:first-child) {
+.model-sub-line > :global(.meta-line-item) {
   flex: 0 1 auto;
+  min-width: 0;
+}
+
+.model-sub-line > :global(.meta-line-item:has(.status-label)) {
+  flex: none;
+}
+
+.model-sub-id,
+.model-sub-endpoint {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.model-sub-line > :global(.meta-line-item + .meta-line-item) {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
+.model-sub-endpoint {
   color: var(--meta);
 }
 
@@ -220,7 +228,7 @@
 
 .usage strong {
   color: var(--fg);
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 400;
 }
 
@@ -295,6 +303,10 @@ button.usage-unpriced:hover {
   flex: 1;
 }
 
+.phone-card .model-sub-line {
+  flex-wrap: wrap;
+}
+
 .phone-card-facts {
   display: flex;
   flex-wrap: wrap;
@@ -331,7 +343,6 @@ button.usage-unpriced:hover {
   width: 44px;
   color: var(--muted);
   font-size: var(--text-caption);
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 

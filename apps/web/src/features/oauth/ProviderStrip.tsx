@@ -76,8 +76,8 @@ export function ProviderStrip(props: ProviderStripProps) {
         {mark}
         {needs > 0 && <span className={styles.attention} role="img" aria-label={t('omc.fleet_attention_n', { n: needs })} data-tip={t('omc.fleet_attention_n', { n: needs })} />}
       </span>
-      <span className={styles['tab-name']}>{name}</span>
-      <span className={styles['tab-count']}>{count}</span>
+      <span className={cn(styles['tab-name'], 'glyph-label is-clipped')}>{name}</span>
+      <span className={cn(styles['tab-count'], 'glyph-label')}>{count}</span>
     </button>
   );
   const activeSummary = summaries.find((summary) => summary.provider === active);
@@ -118,10 +118,10 @@ export function ProviderStrip(props: ProviderStripProps) {
             </span>
           )}
         >
-          <span className={styles['scope-name']}>
+          <span className={cn(styles['scope-name'], 'glyph-label is-clipped')}>
             {isAll ? t('omc.fleet_all_accounts') : providerDisplayName(active, pluginTitles)}
           </span>
-          <span className={styles['tab-count']}>{isAll ? total : (activeSummary?.total ?? 0)}</span>
+          <span className={cn(styles['tab-count'], 'glyph-label')}>{isAll ? total : (activeSummary?.total ?? 0)}</span>
           <span className={styles['scope-caret']}><DropdownCaret /></span>
         </Button>
         {list}

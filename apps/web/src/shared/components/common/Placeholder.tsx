@@ -1,6 +1,7 @@
 import React from 'react';
 import { cn } from '@/shared/lib/utils';
 import { useT } from '../../i18n';
+import { registerTestResetter } from '../../utils/testReset';
 
 /**
  * The console's first-load placeholders: soft ink-washed blocks standing exactly where the content
@@ -47,6 +48,11 @@ const HANDOVER_WINDOW_MS = 240;
 
 let activeLoadingRegions = 0;
 let lastRegionEndedAt = -Infinity;
+
+registerTestResetter(() => {
+  activeLoadingRegions = 0;
+  lastRegionEndedAt = -Infinity;
+});
 
 function nowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -129,7 +135,11 @@ export function ListPlaceholder({ rows = 6, isFramed = false }: { rows?: number;
   return (
     <div className={cn('placeholder-list', isFramed && 'placeholder-frame')}>
       {Array.from({ length: rows }, (_, index) => (
-        <div key={index} className="placeholder-list-row">
+        <div
+          key={index}
+          className="placeholder-list-row placeholder-wave"
+          style={{ '--placeholder-row': index } as PlaceholderStyle}
+        >
           <Placeholder width={32} height={32} row={index} className="is-control" />
           <span className="placeholder-list-text">
             <Placeholder width={`${NAME_WIDTHS[index % NAME_WIDTHS.length]}%`} row={index} className="placeholder-line" />
@@ -158,7 +168,7 @@ export function PageHeadPlaceholder({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="terminal-page-head placeholder-page-head">
+    <div className="terminal-page-head placeholder-page-head placeholder-wave">
       <div className="terminal-page-heading placeholder-page-heading">
         <Placeholder width={titleWidth} className="placeholder-title" />
         {subtitleWidth !== undefined && (

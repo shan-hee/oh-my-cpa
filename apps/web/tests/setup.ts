@@ -1,10 +1,54 @@
+import { ensureAnimationFrameShim, releaseAnimationFramesOnExit } from './support/animationFrame';
 import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 import { resetSettledRemoteSources } from '../src/shared/components/common/RemoteImage';
 import { resetHintWarmup } from '../src/shared/components/common/tooltipIntent';
 import { settlePendingRouteLoaders } from '../src/shared/utils/routeLoader';
+import { runTestResetters } from '../src/shared/utils/testReset';
 import { finishOmcApi } from './support/omcApi';
 
+const initialHref = typeof window !== 'undefined' ? window.location.href : '/';
+
 const isBrowserEnvironment = typeof window !== 'undefined';
+
+class TestResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+class TestEventSource {
+  static readonly CLOSED = 2;
+  readyState = 0;
+  addEventListener() {}
+  removeEventListener() {}
+  close() {}
+}
+
+const defaultMatchMedia = (query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent() { return true; },
+});
+
+function installJsdomShims() {
+  if (!isBrowserEnvironment) return;
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    (globalThis as Record<string, unknown>).ResizeObserver = TestResizeObserver;
+  }
+  if (typeof globalThis.EventSource === 'undefined') {
+    (globalThis as Record<string, unknown>).EventSource = TestEventSource;
+  }
+  if (!window.matchMedia) {
+    (window as unknown as Record<string, unknown>).matchMedia = defaultMatchMedia;
+  }
+}
+
+installJsdomShims();
 const cleanup = isBrowserEnvironment
   ? (await import('@testing-library/react')).cleanup
   : undefined;
@@ -60,6 +104,7 @@ if (isBrowserEnvironment) {
   afterAll(() => {
     for (const handle of pendingTimers) cancel(handle);
     pendingTimers.clear();
+    releaseAnimationFramesOnExit();
     globalThis.setTimeout = schedule;
     globalThis.clearTimeout = cancel;
     window.getComputedStyle = nativeGetComputedStyle;
@@ -71,30 +116,16 @@ if (isBrowserEnvironment) {
 beforeEach(() => {
   if (!isBrowserEnvironment) return;
   window.localStorage.setItem('omc-lang', 'en');
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  // jsdom has no event streams, and the console opens one from the shell and from pages that
-  // show live usage. A source that never signals is exactly "no live data", which every reader
-  // already handles with its polling fallback; without it the constructor throws on every mount
-  // and the attempt itself becomes the slowest thing in a long test.
-  vi.stubGlobal('EventSource', class {
-    static readonly CLOSED = 2;
-    readyState = 0;
-    addEventListener() {}
-    removeEventListener() {}
-    close() {}
-  });
-  if (!window.matchMedia) {
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: false, media: query, onchange: null, addListener() {}, removeListener() {},
-      addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; },
-    }));
-  }
+  installJsdomShims();
 });
 
 // Vitest globals are deliberately disabled, so RTL cleanup is explicit. Queries
 // and response rendezvous, not synthetic geometry or blanket error suppression,
 // define readiness in this layer.
 afterEach(async () => {
+  if (vi.isFakeTimers()) {
+    vi.useRealTimers();
+  }
   try {
     cleanup?.();
     clearTestQueryClients?.();
@@ -102,10 +133,28 @@ afterEach(async () => {
     resetHintWarmup();
     await settlePendingRouteLoaders();
   } finally {
+    if (vi.isFakeTimers()) {
+      vi.useRealTimers();
+    }
     vi.unstubAllGlobals();
+    installJsdomShims();
     vi.restoreAllMocks();
+    runTestResetters();
     if (isBrowserEnvironment) {
+      ensureAnimationFrameShim();
+      if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+        document.activeElement.blur();
+      }
+      window.getSelection()?.removeAllRanges();
       window.localStorage.clear();
+      window.sessionStorage.clear();
+      if (window.location.href !== initialHref) {
+        window.history.replaceState(null, '', initialHref);
+      }
+      document.documentElement.className = '';
+      document.documentElement.style.cssText = '';
+      document.documentElement.lang = '';
+      delete document.documentElement.dataset.reducedMotion;
       delete window.__OMCPA_CONFIG__;
     }
     finishOmcApi();
