@@ -16,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from '@/shared/components/ui/dropdown-menu';
 import { FactList } from '../../../shared/components/common/FactList';
+import { SectionHeading } from '../../../shared/components/common/SectionHeading';
 import { ParagraphPlaceholder } from '../../../shared/components/common/ContentPlaceholder';
 import {
   CodeOutlined,
@@ -203,9 +204,19 @@ export const UsageEventDrawer: React.FC<UsageEventDrawerProps> = ({
   const answeringCredential = providerInfo?.isOAuth
     ? providerInfo.credential || credentialLabel
     : providerKeyMask || credentialLabel;
-  const section = (title: string, content: React.ReactNode) => (
+  const section = (
+    title: string,
+    content: React.ReactNode,
+    options?: { hint?: React.ReactNode; extra?: React.ReactNode },
+  ) => (
     <section className="request-detail-section">
-      <h3>{title}</h3>
+      <SectionHeading
+        as="h3"
+        className="request-detail-section-head"
+        title={title}
+        hint={options?.hint}
+        extra={options?.extra}
+      />
       {content}
     </section>
   );
@@ -505,8 +516,8 @@ export const UsageEventDrawer: React.FC<UsageEventDrawerProps> = ({
                         [t('events.cache_creation_tokens'), formatTokensFull(event.tokens.cache_creation)],
                         [t('events.total_tokens'), formatTokensFull(event.tokens.total)],
                       ]),
+                      { hint: t('events.token_note') },
                     )}
-                    <p className="request-detail-note">{t('events.token_note')}</p>
                     {section(
                       t('cost.title'),
                       <CostBreakdownView breakdown={result.data?.cost_breakdown} model={event.model} costUsd={event.cost_usd} />,
@@ -546,10 +557,6 @@ export const UsageEventDrawer: React.FC<UsageEventDrawerProps> = ({
                       t('events.response_headers'),
                       headerGroups.length ? (
                         <>
-                          <p className="request-detail-note request-header-note">
-                            <span>{t('events.response_headers_note')}</span>
-                            <CopyButton text={responseHeadersText(event.response_headers ?? [])} label={t('events.response_headers_copy')} />
-                          </p>
                           {headerGroups.map((group) => (
                             <div className="request-header-group" key={group.id}>
                               <h4>{t(`events.response_headers_${group.id}`)}</h4>
@@ -567,11 +574,16 @@ export const UsageEventDrawer: React.FC<UsageEventDrawerProps> = ({
                       ) : (
                         <p className="request-detail-note">{t('events.response_headers_none')}</p>
                       ),
+                      headerGroups.length
+                        ? {
+                            hint: t('events.response_headers_note'),
+                            extra: <CopyButton text={responseHeadersText(event.response_headers ?? [])} label={t('events.response_headers_copy')} />,
+                          }
+                        : undefined,
                     )}
                     {section(
                       t('events.correlated_errors'),
                       <>
-                        <p className="request-detail-note">{t('events.correlation_note')}</p>
                         {isRelatedErrorsPartial && (
                           <Notice tone="warning" title={t('events.partial_errors')} />
                         )}
@@ -605,6 +617,7 @@ export const UsageEventDrawer: React.FC<UsageEventDrawerProps> = ({
                               <EmptyState size="compact" title={t('events.no_correlated_errors')} />
                             )}
                       </>,
+                      { hint: t('events.correlation_note') },
                     )}
                     {section(
                       t('events.network'),
@@ -617,7 +630,6 @@ export const UsageEventDrawer: React.FC<UsageEventDrawerProps> = ({
                     {section(
                       t('events.raw_log'),
                       <>
-                        <p className="request-detail-note">{t('events.raw_log_note')}</p>
                         {isCpaRequestLogDisabled && (
                           <Notice
                             className="request-raw-log-notice"
@@ -649,6 +661,7 @@ export const UsageEventDrawer: React.FC<UsageEventDrawerProps> = ({
                           <p className="request-detail-note">{t('events.log_unavailable')}</p>
                         )}
                       </>,
+                      { hint: t('events.raw_log_note') },
                     )}
                   </>
                 ),
